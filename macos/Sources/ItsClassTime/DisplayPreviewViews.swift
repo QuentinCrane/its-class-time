@@ -299,22 +299,7 @@ private struct LiveDesktopPositionPreview: View {
   let animatesHighlight: Bool
 
   private var menuBarMockLabel: String {
-    switch presentation.menuBarDisplay {
-    case .iconOnly: return ""
-    case .countdown:
-      if let cur = state.snapshot.current {
-        let rem = (cur.end.totalMinutes - now.minutesSinceMidnight) * 60 - now.second
-        return Formatters.remainingClock(rem)
-      }
-      return state.snapshot.next.map { Formatters.clock($0.start) } ?? ""
-    case .detailed:
-      if let cur = state.snapshot.current {
-        let rem = (cur.end.totalMinutes - now.minutesSinceMidnight) * 60 - now.second
-        let prefix = (cur.kind == .focus) ? "第\(cur.focusOrdinal)节" : Formatters.segmentKindLabel(cur.kind)
-        return "\(prefix) \(Formatters.remainingClock(rem))"
-      }
-      return state.snapshot.next.map { "下段 \(Formatters.clock($0.start))" } ?? ""
-    }
+    Formatters.menuBarTitle(mode: presentation.menuBarDisplay, snapshot: state.snapshot, now: now)
   }
 
   var body: some View {

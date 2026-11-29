@@ -90,10 +90,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
 
   func refresh() {
     guard let button = statusItem?.button else { return }
-    let cfg = Services.shared.config
+    let display = Services.shared.menuBarDisplayState
+    let cfg = display.config
     let pres = cfg.presentation
-    let snap = Services.shared.snapshot
-    let now = nowClock()
+    let snap = display.snapshot
     let notifications = cfg.notifications
 
     let isActive = (snap.current != nil)
@@ -104,7 +104,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
       muted: notifications.muted || !notifications.enabled
     )
 
-    let titleText = makeMenuBarTitle(mode: pres.menuBarDisplay, snapshot: snap, now: now)
+    let titleText = Formatters.menuBarTitle(mode: pres.menuBarDisplay, snapshot: snap, now: display.clock)
     if titleText.isEmpty {
       button.attributedTitle = NSAttributedString(string: "")
       button.imagePosition = .imageOnly
@@ -122,7 +122,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     button.setAccessibilityTitle(summary)
 
     if popover?.isShown == true {
-      panelModel.reload()
+      panelModel.reload(display)
     }
     syncDisplayTimer()
   }
@@ -222,12 +222,12 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
 
   private func rebuildContextMenu() {
     contextMenu.removeAllItems()
-    let cfg = Services.shared.config
+    let display = Services.shared.menuBarDisplayState
+    let cfg = display.config
     let pres = cfg.presentation
-    let snap = Services.shared.snapshot
 
     let statusLine = NSMenuItem(
-      title: Formatters.statusSummary(snapshot: snap, notifications: cfg.notifications),
+      title: Formatters.statusSummary(snapshot: display.snapshot, notifications: cfg.notifications),
       action: nil,
       keyEquivalent: ""
     )
@@ -372,57 +372,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     statusTimer = nil
   }
 
-  // MARK: - 顶部状态栏文案与动态进度模板图标
-
-  private func makeMenuBarTitle(
-    mode: PresentationSettings.MenuBarDisplayMode,
-    snapshot: Snapshot,
-    now: WallClock
-  ) -> String {
-    guard mode != .iconOnly else { return "" }
-
-    if let cur = snapshot.current {
-      let remaining = (cur.end.totalMinutes - now.minutesSinceMidnight) * 60 - now.second
-      let clockText = Formatters.remainingClock(remaining)
-      switch mode {
-      case .iconOnly:
-        return ""
-      case .countdown:
-        switch cur.kind {
-        case .focus:
-          return clockText
-        case .shortBreak:
-          return "课间 \(clockText)"
-        case .longBreak:
-          return "休息 \(clockText)"
-        case .lunch:
-          return "午休 \(clockText)"
-        }
-      case .detailed:
-        switch cur.kind {
-        case .focus:
-          return "第\(cur.focusOrdinal)节 \(clockText)"
-        case .shortBreak:
-          return "课间 \(clockText)"
-        case .longBreak:
-          return "长休 \(clockText)"
-        case .lunch:
-          return "午休 \(clockText)"
-        }
-      }
-    }
-
-    if let next = snapshot.next {
-      return mode == .detailed
-        ? "下段 \(Formatters.clock(next.start))"
-        : Formatters.clock(next.start)
-    }
-
-    if snapshot.hasSchedule {
-      return mode == .detailed ? "今日已结束" : "已结束"
-    }
-    return mode == .detailed ? "无安排" : ""
-  }
+  // MARK: - 动态进度模板图标
 
   private func cachedTemplateIcon(progress: Double, active: Bool, muted: Bool) -> NSImage {
     let clamped = max(0.0, min(1.0, progress))

@@ -42,6 +42,14 @@ func nowClock(at date: Date = .now, in timeZone: TimeZone = .current) -> WallClo
   )
 }
 
+struct MenuBarDisplayState {
+  let config: AppConfig
+  let clock: WallClock
+  let snapshot: Snapshot
+  let segments: [Segment]
+  let usingOverride: Bool
+}
+
 final class Services: ObservableObject, @unchecked Sendable {
   static let shared = Services()
   static let staleTodayPlanMessage = "日期已变化，请重新打开今天的计划后再试。"
@@ -58,6 +66,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   private var runtimeStorage = RuntimeState()
   private var effectiveSegmentsStorage: [Segment] = []
   private var snapshotStorage = Snapshot()
+  private var snapshotClockStorage = nowClock()
   private var usingOverrideStorage = false
   private var isInitialized = false
   private var dataDirURL: URL = FileManager.default.temporaryDirectory
@@ -163,6 +172,13 @@ final class Services: ObservableObject, @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return snapshotStorage
+  }
+
+  var menuBarDisplayState: MenuBarDisplayState {
+    lock.lock()
+    defer { lock.unlock() }
+    return MenuBarDisplayState(config: configStorage, clock: snapshotClockStorage, snapshot: snapshotStorage,
+                               segments: effectiveSegmentsStorage, usingOverride: usingOverrideStorage)
   }
 
   var currentEffectiveSegments: [Segment] {
@@ -619,6 +635,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   private func recomputeLocked() {
     let now = nowClock()
     let eff = effectiveSegments(configStorage, now: now)
+    snapshotClockStorage = now
     effectiveSegmentsStorage = eff.segments
     usingOverrideStorage = eff.fromOverride
     snapshotStorage = evaluate(eff.segments, now: now)
@@ -809,16 +826,40 @@ enum Formatters {
     return notifications.muted ? "提醒已暂停" : nil
   }
 
+  static func menuBarTitle(mode: PresentationSettings.MenuBarDisplayMode, snapshot: Snapshot, now: WallClock) -> String {
+    guard mode != .iconOnly else { return "" }
+
+    if let current = snapshot.current {
+      let remaining = (current.end.totalMinutes - now.minutesSinceMidnight) * 60 - now.second
+      let time = remainingClock(remaining)
+      let prefix: String = switch current.kind {
+      case .focus: mode == .detailed ? "第\(current.focusOrdinal)节" : ""
+      case .shortBreak: "课间"
+      case .longBreak: mode == .detailed ? "长休" : "休息"
+      case .lunch: "午休"
+      }
+      return prefix.isEmpty ? time : "\(prefix) \(time)"
+    }
+    if let next = snapshot.next {
+      let time = clock(next.start)
+      return mode == .detailed ? "下段 \(time)" : time
+    }
+    if snapshot.hasSchedule {
+      return mode == .detailed ? "今日已结束" : "已结束"
+    }
+    return mode == .detailed ? "无安排" : ""
+  }
+
   static func statusSummary(snapshot: Snapshot, notifications: NotificationSettings) -> String {
     var parts: [String] = ["“上课”时间到！"]
     if let current = snapshot.current {
       if current.kind == .focus {
         parts.append("第 \(current.focusOrdinal) 节 \(percent(snapshot.progress))")
       } else {
-        parts.append("\(segmentKindLabel(current.kind)) \(percent(snapshot.progress))")
+        parts.append(segmentKindLabel(current.kind))
       }
     } else if let next = snapshot.next {
-      parts.append("下一段 \(clock(next.start))")
+      parts.append("下一节 \(clock(next.start))")
     } else if snapshot.hasSchedule {
       parts.append("今日已结束")
     } else {

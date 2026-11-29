@@ -15,16 +15,15 @@ final class MenuBarPanelModel: ObservableObject {
   @Published var templateName: String = ""
   @Published var usingOverride: Bool = false
 
-  func reload() {
-    let services = Services.shared
-    let cfg = services.config
-    clock = nowClock()
-    snapshot = services.snapshot
-    effectiveSegments = sortedByStart(services.currentEffectiveSegments)
+  func reload(_ display: MenuBarDisplayState = Services.shared.menuBarDisplayState) {
+    let cfg = display.config
+    clock = display.clock
+    snapshot = display.snapshot
+    effectiveSegments = sortedByStart(display.segments)
     presentation = cfg.presentation
     notifications = cfg.notifications
     templateName = selectedTemplate(cfg)?.name ?? ""
-    usingOverride = services.usingTodayOverride
+    usingOverride = display.usingOverride
   }
 
   var activeColor: Color {
