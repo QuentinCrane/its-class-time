@@ -24,10 +24,24 @@ enum WidgetPalette {
   }
 
   static func ink(_ colors: WidgetColors, background: WidgetColors.Field) -> Color {
-    if let custom = color(fromHex: colors[.inkColor]) { return custom }
-    let hex = colors[background]
-    guard !hex.isEmpty else { return .primary }
-    return isDarkHex(hex) ? .white : .black
+    let inkHex = colors[.inkColor]
+    let customInk = color(fromHex: inkHex)
+    guard let surface = parseHexRGB(colors[background]) else { return customInk ?? .primary }
+    let surfaceLuminance = relativeLuminance(surface)
+    if let customInk, let rgb = parseHexRGB(inkHex) {
+      let inkLuminance = relativeLuminance(rgb)
+      let ratio = (max(inkLuminance, surfaceLuminance) + 0.05) / (min(inkLuminance, surfaceLuminance) + 0.05)
+      if ratio >= 4.5 { return customInk }
+    }
+    return surfaceLuminance > 0.179 ? .black : .white
+  }
+
+  private static func relativeLuminance(_ rgb: (r: Int, g: Int, b: Int)) -> Double {
+    func linear(_ channel: Int) -> Double {
+      let value = Double(channel) / 255
+      return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
   }
   static func kindColor(_ kind: SegmentKind) -> Color {
     switch kind {
@@ -622,12 +636,17 @@ struct CollapsedHandleView: View {
 
   var body: some View {
     let isSide = model.edge.isSide
+    let highContrast = contrast == .increased
+    let colors = highContrast ? WidgetColors() : model.style.colors
+    let background: WidgetColors.Field = model.viewMode == .ring ? .ringBackground : .barBackground
+    let ink = WidgetPalette.ink(colors, background: background)
     let trackLength: CGFloat = 64
     let trackThickness: CGFloat = 4
     let progress = (model.snapshot.current != nil) ? model.snapshot.progress : 0.0
     let filled = trackLength * CGFloat(max(0.0, min(1.0, progress)))
-    let fillColor = model.accentColor(highContrast: contrast == .increased)
-    let trackColor = contrast == .increased ? nil : WidgetPalette.color(fromHex: model.style.colors[.trackColor])
+    let fillColor = model.accentColor(highContrast: highContrast)
+    let trackColor = WidgetPalette.color(fromHex: colors[.trackColor])
+      ?? ink.opacity((highContrast ? 110.0 : 55.0) / 255)
     let shape = DockRoundedShape(
       radius: 6,
       edge: model.edge,
@@ -636,17 +655,25 @@ struct CollapsedHandleView: View {
     )
 
     ZStack {
-      WidgetSurfaceBackground(shape: AnyShape(shape), accent: fillColor, drawsMaterial: model.isPreview)
+      if let surface = WidgetPalette.color(fromHex: colors[background]) {
+        shape.fill(surface)
+          .overlay(shape.stroke(ink.opacity(40.0 / 255), lineWidth: 1))
+      } else {
+        WidgetSurfaceBackground(
+          shape: AnyShape(shape), accent: model.snapshot.current == nil ? .clear : fillColor,
+          drawsMaterial: model.isPreview
+        )
+      }
 
       ZStack(alignment: isSide ? .top : .leading) {
         Capsule()
-          .fill(trackColor ?? Color.primary.opacity(0.22))
+          .fill(trackColor)
           .frame(
             width: isSide ? trackThickness : trackLength,
             height: isSide ? trackLength : trackThickness
           )
 
-        if filled > 0.2 {
+        if filled > 0 {
           Capsule()
             .fill(fillColor)
             .frame(

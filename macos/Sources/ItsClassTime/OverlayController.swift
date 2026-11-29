@@ -553,7 +553,7 @@ final class OverlayController {
     let isClear = (presentation.glassStyle == .clear)
     let colors = presentation.style.colors
     let background = colors[presentation.view == .ring ? .ringBackground : .barBackground]
-    let tint: NSColor? = if !isClear && (collapsed || background.isEmpty), let current = Services.shared.snapshot.current {
+    let tint: NSColor? = if !isClear && background.isEmpty, let current = Services.shared.snapshot.current {
       (WidgetPalette.nsColor(fromHex: WidgetPalette.kindHex(current.kind, colors: colors))
         ?? WidgetPalette.kindNSColor(current.kind)).withAlphaComponent(0.06)
     } else {

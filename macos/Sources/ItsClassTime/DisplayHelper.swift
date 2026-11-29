@@ -183,11 +183,6 @@ extension WidgetPalette {
     return String(format: "%02X%02X%02X", r, g, b)
   }
 
-  static func isDarkHex(_ hex: String) -> Bool {
-    guard let rgb = parseHexRGB(hex) else { return false }
-    return (299 * rgb.r + 587 * rgb.g + 114 * rgb.b) < 128_000
-  }
-
   @MainActor
   static func systemBackgroundHex() -> String {
     var resolved = NSColor(srgbRed: 0.96, green: 0.96, blue: 0.98, alpha: 1.0)
