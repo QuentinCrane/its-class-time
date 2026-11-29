@@ -776,8 +776,9 @@ struct SettingsRootView: View {
 
   var body: some View {
     let _ = services.uiRevision
-    let pres = services.config.presentation
-    let muted = services.config.notifications.muted
+    let config = services.config
+    let pres = config.presentation
+    let muted = config.notifications.muted
     let clearGlass = (pres.glassStyle == .clear)
     let section = viewModel.selectedSection ?? .schedule
 
@@ -807,7 +808,7 @@ struct SettingsRootView: View {
 
         if let editor = viewModel.activeEditor {
           ScrollView {
-            SegmentEditorView(editor: editor)
+            SegmentEditorView(editor: editor, config: config, todayDateKey: services.todayKey)
               .frame(maxWidth: .infinity)
           }
           .scrollContentBackground(.hidden)
@@ -1521,11 +1522,13 @@ private struct SegmentEditorLayout: Layout {
 
 private struct SegmentEditorView: View {
   @ObservedObject var editor: SegmentEditorViewModel
-  private let services = Services.shared
+  let config: AppConfig
+  let todayDateKey: String
 
   var body: some View {
     let evaluation = editor.draftEvaluation
-    let todayHasOverride = hasOverride(services.config, dateKey: services.todayKey)
+    let warnsAboutOverride = editor.scope == .permanent && hasOverride(config, dateKey: todayDateKey)
+    let scopeHint = saveScopeHint(warnsAboutOverride: warnsAboutOverride)
 
     VStack(alignment: .leading, spacing: 14) {
       HStack {
@@ -1542,22 +1545,16 @@ private struct SegmentEditorView: View {
         .accessibilityLabel("保存作用范围")
       }
 
-      if editor.scope == .permanent && todayHasOverride {
-        Label(
-          "今天仍按临时方案执行；永久修改只影响之后的常规模板。",
-          systemImage: "info.circle.fill"
-        )
-        .font(.system(size: 12))
-        .foregroundStyle(Color.accentColor)
-      } else {
-        Text(
-          editor.scope == .todayOnly
-            ? "修改用于 \(editor.planClock.dateKey) 的临时计划。"
-            : "修改会写入当前模板，并按生效星期重复。"
-        )
-        .font(.system(size: 12))
-        .foregroundStyle(.secondary)
+      Group {
+        if warnsAboutOverride {
+          Label(scopeHint, systemImage: "info.circle.fill")
+            .foregroundStyle(Color.accentColor)
+        } else {
+          Text(scopeHint)
+            .foregroundStyle(.secondary)
+        }
       }
+      .font(.system(size: 12))
 
       Divider()
 
@@ -1669,7 +1666,7 @@ private struct SegmentEditorView: View {
           .frame(maxWidth: .infinity, alignment: .topLeading)
           .adaptiveGlassCard(
             cornerRadius: 12,
-            clearStyle: services.config.presentation.glassStyle == .clear
+            clearStyle: config.presentation.glassStyle == .clear
           )
       }
     }
@@ -1685,6 +1682,20 @@ private struct SegmentEditorView: View {
       let target = (editor.scope == .permanent) ? "常规模板" : "今天的计划"
       Text("删除“\(name)”？此操作会写入\(target)，且无法撤销。")
     }
+  }
+
+  private func saveScopeHint(warnsAboutOverride: Bool) -> String {
+    if editor.scope == .todayOnly {
+      return "修改用于 \(editor.planClock.dateKey) 的临时计划。"
+    }
+
+    let template = selectedTemplate(config)
+    let weekdays = (1...7)
+      .filter { template?.isActive(on: $0) == true }
+      .map(Formatters.weekdayLabel)
+      .joined(separator: "、")
+    let summary = weekdays.isEmpty ? "模板当前没有设置重复星期。" : "模板每周 \(weekdays) 生效。"
+    return warnsAboutOverride ? "\(summary) 今天按临时计划执行。" : summary
   }
 
   private func editorActions(canSave: Bool) -> some View {
