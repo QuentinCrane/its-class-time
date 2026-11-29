@@ -836,15 +836,12 @@ struct ScreenEdgePerimeterView: View {
 
     Canvas { context, size in
       let edge = min(size.width, size.height)
-      let thickness = min(max(1.2, CGFloat(style.screenEdgeThickness) * scale), edge / 6)
+      guard edge > 4 else { return }
       let inset = min(CGFloat(style.screenEdgeInsetDip) * scale, edge / 4)
-      guard edge > 4, thickness > 0 else { return }
+      let frame = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+      let rail = BorderRail(frame: frame, thickness: max(1.2, CGFloat(style.screenEdgeThickness) * scale))
 
-      func draw(_ context: GraphicsContext, inset: CGFloat, thickness: CGFloat, highlight: Bool) {
-        let rail = BorderRail(size: size, inset: inset, thickness: thickness)
-        let lengths = rail.lengths
-        let total = lengths.reduce(0, +)
-        guard total > 0 else { return }
+      func draw(_ context: GraphicsContext) {
         if schedule.isEmpty {
           rail.fill(context, color: track)
           let completed = [ScreenEdgeRun(begin: 0, end: progress, kind: current, elapsed: true)]
@@ -859,30 +856,33 @@ struct ScreenEdgePerimeterView: View {
           }
         }
 
-        if highlight && style.screenEdgeHighlight && progress > 0 && progress < 1 {
+        if style.screenEdgeHighlight && progress > 0 && progress < 1 {
           let point = rail.point(at: progress)
-          let marker = CGRect(x: point.x - thickness / 2, y: point.y - thickness / 2,
-                              width: thickness, height: thickness)
+          let diameter = rail.thickness
+          let marker = CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2,
+                              width: diameter, height: diameter)
           context.fill(Path(ellipseIn: marker), with: .color(.white.opacity(highContrast ? 0.85 : 0.6)))
         }
       }
 
+      // 从同一条完整边框裁出不同宽度的轨道，让各轨道的时段和进度对齐。
+      var clipped = context
       switch style.screenEdgeStyle {
       case .solid:
-        draw(context, inset: inset, thickness: thickness, highlight: true)
+        draw(context)
+        return
       case .doubleRail:
-        let line = thickness * 0.36
-        draw(context, inset: inset, thickness: line, highlight: true)
-        draw(context, inset: inset + thickness - line, thickness: line, highlight: false)
+        var rails = rail.band(from: 0, to: 0.30)
+        rails.addPath(rail.band(from: 0.70, to: 1))
+        clipped.clip(to: rails)
       case .softLine:
-        if !highContrast {
-          var glow = context
-          glow.opacity = 0.64
-          glow.addFilter(.blur(radius: thickness * 0.32))
-          draw(glow, inset: inset, thickness: thickness, highlight: false)
+        clipped.clipToLayer { mask in
+          mask.fill(rail.path, with: .color(.white.opacity(0.34)))
+          mask.fill(rail.band(from: 0.28, to: 0.72), with: .color(.white))
         }
-        draw(context, inset: inset + thickness * 0.22, thickness: thickness * 0.56, highlight: true)
       }
+      // 进度和底轨合成后一起裁剪，像素边缘的透明度只应用一次。
+      clipped.drawLayer { layer in draw(layer) }
     }
     .allowsHitTesting(false)
   }
@@ -890,25 +890,38 @@ struct ScreenEdgePerimeterView: View {
 
 // Non-overlapping rectangles keep translucent corners from accumulating opacity.
 private struct BorderRail {
+  let frame: CGRect
+  let thickness: CGFloat
   let rects: [CGRect]
   let lengths: [Double]
 
-  init(size: CGSize, inset: CGFloat, thickness: CGFloat) {
-    let w = max(0, size.width - inset * 2)
-    let h = max(0, size.height - inset * 2)
+  init(frame: CGRect, thickness: CGFloat) {
+    self.frame = frame
+    let x = frame.minX, y = frame.minY
+    let w = frame.width, h = frame.height
     let t = min(thickness, min(w, h) / 3)
+    self.thickness = t
     rects = [
-      CGRect(x: inset, y: inset, width: w, height: t),
-      CGRect(x: inset + w - t, y: inset + t, width: t, height: h - t),
-      CGRect(x: inset, y: inset + h - t, width: w - t, height: t),
-      CGRect(x: inset, y: inset + t, width: t, height: h - 2 * t),
+      CGRect(x: x, y: y, width: w, height: t),
+      CGRect(x: x + w - t, y: y + t, width: t, height: h - t),
+      CGRect(x: x, y: y + h - t, width: w - t, height: t),
+      CGRect(x: x, y: y + t, width: t, height: h - 2 * t),
     ]
     lengths = rects.enumerated().map { $0.offset.isMultiple(of: 2) ? $0.element.width : $0.element.height }
   }
 
-  func fill(_ context: GraphicsContext, color: Color) {
+  var path: Path {
     var path = Path()
     rects.forEach { path.addRect($0) }
+    return path
+  }
+
+  func band(from start: CGFloat, to end: CGFloat) -> Path {
+    let inset = start * thickness
+    return BorderRail(frame: frame.insetBy(dx: inset, dy: inset), thickness: (end - start) * thickness).path
+  }
+
+  func fill(_ context: GraphicsContext, color: Color) {
     context.fill(path, with: .color(color))
   }
 
