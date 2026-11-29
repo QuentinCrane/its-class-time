@@ -1072,8 +1072,17 @@ private struct ScheduleSettingsPage: View {
             snapMinutes: cfg.presentation.timelineSnapMinutes,
             onChangeSnap: { newSnap in
               var next = services.config.presentation
+              guard next.timelineSnapMinutes != newSnap else { return }
               next.timelineSnapMinutes = newSnap
-              services.updatePresentation(next)
+              let failureMessage = "拖动步进保存失败，已恢复上次设置。"
+              guard services.updatePresentation(next) else {
+                showError(failureMessage)
+                return
+              }
+              if viewModel.noticeText == failureMessage {
+                viewModel.noticeIsError = false
+                viewModel.noticeText = ""
+              }
             },
             onCommitDrag: { id, start, end in
               viewModel.applyTimelineDragEdit(
