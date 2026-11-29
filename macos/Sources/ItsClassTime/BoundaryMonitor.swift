@@ -72,7 +72,7 @@ final class BoundaryMonitor: @unchecked Sendable {
       let realElapsed = Double(components.seconds) + Double(components.attoseconds) / 1e18
       return elapsed > .seconds(BoundaryWait.watchdog + BoundaryWait.lateTolerance)
         || abs(realElapsed - wallElapsed) > 2
-        || previous.timeZone.secondsFromGMT(for: previous.date) != timeZone.secondsFromGMT(for: date)
+        || previous.timeZone.identifier != timeZone.identifier
     }
   }
 
@@ -94,36 +94,34 @@ final class BoundaryMonitor: @unchecked Sendable {
       let now = sample.wall
       let plan = services.plan(for: now)
       let newDay = now.dateKey != previous.wall.dateKey
-      let lowerBound = BoundaryWait.lowerBound(
-        previous: previous.wall.secondsSinceMidnight,
-        now: now.secondsSinceMidnight,
-        newDay: newDay,
-        interrupted: currentGeneration != previousGeneration || sample.interrupted(since: previous)
+      let interrupted = currentGeneration != previousGeneration || sample.interrupted(since: previous)
+      let dueDate = interrupted ? nil : BoundaryWait.dueBoundary(
+        at: sample.date, wall: now, after: previous.date, in: sample.timeZone
       )
+      let changedOffset = sample.timeZone.secondsFromGMT(for: sample.date)
+        != previous.timeZone.secondsFromGMT(for: previous.date)
       if newDay {
         services.advanceNotificationDate(now.dateKey)
+      }
+      if newDay || changedOffset {
         services.refresh()
       }
       previous = sample
       previousGeneration = currentGeneration
 
       // At most one minute boundary can fall inside the 30-second tolerance.
-      var boundary = now
-      boundary.second = 0
-      if boundary.secondsSinceMidnight > lowerBound, now.second <= BoundaryWait.lateTolerance {
+      if let dueDate {
+        var boundary = now
+        boundary.second = 0
         let events = eventsAt(plan.segments, now: boundary)
         if !events.isEmpty {
-          let date = Date(timeIntervalSinceReferenceDate: floor(sample.date.timeIntervalSinceReferenceDate))
-            .addingTimeInterval(-Double(now.second))
-          onFire(FiredBatch(events: events, revision: plan.revision, date: date,
+          onFire(FiredBatch(events: events, revision: plan.revision, date: dueDate,
                             generation: currentGeneration))
         }
       }
 
-      let next = evaluate(plan.segments, now: now).nextBoundary?.secondsSinceMidnight
-      let wait = BoundaryWait.secondsUntilCheck(now: now.secondsSinceMidnight, next: next)
-      let deadline = Date(
-        timeIntervalSinceReferenceDate: floor(sample.date.timeIntervalSinceReferenceDate) + Double(wait)
+      let deadline = BoundaryWait.deadline(
+        at: sample.date, wall: now, next: evaluate(plan.segments, now: now).nextBoundary, in: sample.timeZone
       )
       condition.lock()
       while !stopping && generation == currentGeneration {

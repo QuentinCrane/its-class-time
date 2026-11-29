@@ -772,6 +772,73 @@ func testVisualAlertSettings(_ schedule: Schedule) {
   check(allowed?.scalePercent == 100 && allowed?.holdSeconds == 4, "无效时钟大小与时长回退默认选项")
 }
 
+private func testBoundaryScheduling() {
+  check(BoundaryWait.secondsUntilCheck(now: 86_395, next: nil) == 5, "无日程也在午夜唤醒")
+  check(BoundaryWait.secondsUntilCheck(now: 600, next: 620) == 20, "到近处边界时唤醒")
+  check(BoundaryWait.secondsUntilCheck(now: 600, next: 1_200) == 60, "远处边界保留低频看门狗")
+  check(BoundaryWait.lowerBound(previous: 86_398, now: 0, newDay: true, interrupted: false) == -1,
+        "墙钟范围包含正常跨日的零点")
+  check(BoundaryWait.lowerBound(previous: 86_398, now: 2, newDay: true, interrupted: true) == 2,
+        "唤醒跨日跳过零点边界")
+  check(BoundaryWait.lowerBound(previous: 75_000, now: 2, newDay: true, interrupted: false) == 2,
+        "跨日跳变从当前时刻重新定位")
+
+  let parser = ISO8601DateFormatter()
+  let utc = TimeZone(secondsFromGMT: 0)!
+  guard let newYork = TimeZone(identifier: "America/New_York"),
+        let lordHowe = TimeZone(identifier: "Australia/Lord_Howe"),
+        let saoPaulo = TimeZone(identifier: "America/Sao_Paulo") else {
+    check(false, "系统时区库可读取夏令时用例")
+    return
+  }
+  func date(_ iso: String) -> Date { parser.date(from: iso)! }
+  func wall(_ iso: String) -> WallClock { WallClock.parseIso(iso)! }
+
+  let midnight = date("2026-11-23T00:00:00Z")
+  let beforeMidnight = date("2026-11-22T23:59:55Z")
+  check(BoundaryWait.deadline(at: beforeMidnight, wall: wall("2026-11-22T23:59:55"), next: nil, in: utc) == midnight,
+        "按真实时间等到零点，即使没有日程")
+  let afterMidnight = date("2026-11-23T00:00:05Z")
+  let midnightWall = wall("2026-11-23T00:00:05")
+  check(BoundaryWait.dueBoundary(at: afterMidnight, wall: midnightWall, after: beforeMidnight, in: utc) == midnight,
+        "正常跨日包含零点边界")
+  check(BoundaryWait.dueBoundary(at: afterMidnight, wall: midnightWall, after: midnight, in: utc) == nil,
+        "已越过的零点边界不重复")
+  check(BoundaryWait.dueBoundary(at: date("2026-11-23T00:00:31Z"), wall: wall("2026-11-23T00:00:31"),
+                                 after: beforeMidnight, in: utc) == nil, "超过迟到容限的边界被跳过")
+
+  let spring = date("2026-03-08T07:00:00Z")
+  let beforeSpring = date("2026-03-08T06:59:47Z")
+  check(BoundaryWait.deadline(at: beforeSpring, wall: wall("2026-03-08T01:59:47"),
+                              next: wall("2026-03-08T02:15:00"), in: newYork) == spring,
+        "春季切换点早于不存在的课时边界，按切换点唤醒")
+  check(BoundaryWait.dueBoundary(at: date("2026-03-08T07:00:06Z"), wall: wall("2026-03-08T03:00:06"),
+                                 after: beforeSpring, in: newYork) == spring,
+        "春季切换后的第一个有效边界仍触发")
+  let springPlan = [
+    Segment(id: "skipped", start: TimeOfDay(hour: 2, minute: 15), end: TimeOfDay(hour: 2, minute: 30)),
+    Segment(id: "first-valid", start: TimeOfDay(hour: 3), end: TimeOfDay(hour: 3, minute: 15)),
+  ]
+  check(eventsAt(springPlan, now: wall("2026-03-08T03:00:00")).map { $0.segment.id } == ["first-valid"],
+        "春季切换不补发不存在时段的事件")
+
+  let repeatedWall = wall("2026-11-01T01:17:04")
+  let first = date("2026-11-01T05:17:00Z")
+  let second = date("2026-11-01T06:17:00Z")
+  check(BoundaryWait.dueBoundary(at: first.addingTimeInterval(4), wall: repeatedWall,
+                                 after: first.addingTimeInterval(-1), in: newYork) == first,
+        "秋季重复时刻选择第一次出现在墙钟上的边界")
+  check(BoundaryWait.dueBoundary(at: second.addingTimeInterval(4), wall: repeatedWall,
+                                 after: second.addingTimeInterval(-1), in: newYork) == nil,
+        "即使进程刚启动，秋季第二次重复时刻也不触发")
+  check(BoundaryWait.dueBoundary(at: date("2026-04-04T15:15:00Z"), wall: wall("2026-04-05T01:45:00"),
+                                 after: date("2026-04-04T15:14:59Z"), in: lordHowe) == nil,
+        "半小时时差也跳过第二次重复时刻")
+  check(BoundaryWait.dueBoundary(at: date("2018-11-04T03:00:02Z"), wall: wall("2018-11-04T01:00:02"),
+                                 after: date("2018-11-04T02:59:59Z"), in: saoPaulo) == date("2018-11-04T03:00:00Z"),
+        "零点遇上春季切换时触发新日的第一个有效边界")
+}
+
 let args = CommandLine.arguments
 let root = args.count > 1 ? args[1] : ".."
 print("ClassTime macOS 引擎测试，数据目录：\(root)")
@@ -793,15 +860,7 @@ testConfigRoundtrip(highSchool: highSchool, university: university)
 testTemplateCreation(highSchool: highSchool, university: university)
 testConfigVersions(highSchool: highSchool)
 testTimelineDrag()
-check(BoundaryWait.secondsUntilCheck(now: 86_395, next: nil) == 5, "无日程也在午夜唤醒")
-check(BoundaryWait.secondsUntilCheck(now: 600, next: 620) == 20, "到近处边界时唤醒")
-check(BoundaryWait.secondsUntilCheck(now: 600, next: 1_200) == 60, "远处边界保留低频看门狗")
-check(BoundaryWait.lowerBound(previous: 86_398, now: 0, newDay: true, interrupted: false) == -1,
-      "正常跨日包含零点边界")
-check(BoundaryWait.lowerBound(previous: 86_398, now: 2, newDay: true, interrupted: true) == 2,
-      "唤醒跨日跳过零点边界")
-check(BoundaryWait.lowerBound(previous: 75_000, now: 2, newDay: true, interrupted: false) == 2,
-      "跨日跳变从当前时刻重新定位")
+testBoundaryScheduling()
 
 print("\n\(totalChecks) 项检查，\(totalFailures) 项失败")
 if totalFailures > 0 {
