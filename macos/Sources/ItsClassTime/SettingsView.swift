@@ -1,15 +1,12 @@
-// SwiftUI 原生设置界面（遵循 Apple macOS HIG 与 Liquid Glass 规范，全量对齐 Windows 功能）：
-// - 作息计划：自定义模板新增与重命名、常规模板/今日计划隔离、分组时段列表、复制时段、可缩放拖动时间轴、周/日课表网格、今日概览
-// - 显示与位置：顶部固定实时预览（近景+桌面示意）、三形态选择、多显示器选择、长条长度与原生 ColorPicker 自定义背景色、屏幕边框全天分色与粗细、贴边行为
-// - 通知：有效状态摘要、对齐开关行、系统通知权限检查与即时测试
-// - 常规：SMAppService 登录启动与批准引导、本地数据目录、版本信息与退出应用
-// 注：遵循仓库 Command Line Tools 兼容规范，视图状态统一使用 ObservableObject + @ObservedObject。
 import AppKit
 import ClassTimeEngine
 import SwiftUI
 
 enum SettingsSection: String, CaseIterable, Identifiable {
   case schedule
+  case timeline
+  case timetable
+  case templates
   case display
   case notifications
   case general
@@ -19,6 +16,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .schedule: return "作息计划"
+    case .timeline: return "时间轴"
+    case .timetable: return "课表预览"
+    case .templates: return "模板管理"
     case .display: return "显示与位置"
     case .notifications: return "通知"
     case .general: return "常规"
@@ -28,6 +28,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
   var icon: String {
     switch self {
     case .schedule: return "calendar.badge.clock"
+    case .timeline: return "timeline.selection"
+    case .timetable: return "calendar"
+    case .templates: return "folder"
     case .display: return "menubar.dock.rectangle"
     case .notifications: return "bell.badge"
     case .general: return "gearshape"
@@ -89,12 +92,6 @@ final class SettingsViewModel: ObservableObject {
   @Published var showRestoreConfirm: Bool = false
   @Published var previewHovered: Bool = false
   @Published var testFeedback: String = "尚未发送测试通知。"
-
-  // 展开区状态
-  @Published var showTemplateRename: Bool = false
-  @Published var showTimeline: Bool = false
-  @Published var showTimetable: Bool = false
-  @Published var showTodayOverview: Bool = false
 
   // 模板重命名防抖
   @Published var templateNameDraft: String = ""
@@ -208,8 +205,15 @@ final class SettingsViewModel: ObservableObject {
     guard !templateRenameTargetId.isEmpty, !trimmed.isEmpty, trimmed != templateRenameBase else {
       return
     }
-    templateRenameBase = trimmed
-    Services.shared.renameTemplate(id: templateRenameTargetId, name: trimmed)
+    if Services.shared.renameTemplate(id: templateRenameTargetId, name: trimmed) {
+      templateRenameBase = trimmed
+      noticeText = ""
+      noticeIsError = false
+    } else {
+      templateNameDraft = templateRenameBase
+      noticeText = "无法保存模板名称，请检查配置文件夹的写入权限。"
+      noticeIsError = true
+    }
   }
 
   // —— 长条长度 / 边框粗细 / 背景色防抖 ——
@@ -315,7 +319,6 @@ final class SettingsViewModel: ObservableObject {
     commitTemplateName()
     addTemplateSheet = AddTemplateViewModel(
       onCreated: { [weak self] message in
-        self?.viewingTodayPlan = false
         self?.syncDraftsFromConfig()
         self?.noticeIsError = false
         self?.noticeText = message
@@ -738,6 +741,7 @@ struct SettingsRootView: View {
             .tag(item)
         }
         .listStyle(.sidebar)
+        .disabled(viewModel.activeEditor != nil)
 
         HStack {
           Text("ClassTime  ·  v\(appVersionString)")
@@ -754,7 +758,13 @@ struct SettingsRootView: View {
         WindowTranslucentBackdrop(clearStyle: clearGlass)
           .ignoresSafeArea()
 
-        if section == .display {
+        if let editor = viewModel.activeEditor {
+          ScrollView {
+            SegmentEditorSheet(editor: editor)
+              .frame(maxWidth: .infinity)
+          }
+          .scrollContentBackground(.hidden)
+        } else if section == .display {
           // 显示与位置页：实时预览固定在上方，下方设置独立滚动。
           DisplaySettingsPage(viewModel: viewModel)
             .frame(maxWidth: 1040, maxHeight: .infinity, alignment: .topLeading)
@@ -766,8 +776,8 @@ struct SettingsRootView: View {
             AdaptiveGlassGroup(spacing: 14) {
               Group {
                 switch section {
-                case .schedule:
-                  ScheduleSettingsPage(viewModel: viewModel)
+                case .schedule, .timeline, .timetable, .templates:
+                  ScheduleSettingsPage(viewModel: viewModel, section: section)
                 case .display:
                   EmptyView()
                 case .notifications:
@@ -920,348 +930,215 @@ private struct AlignedToggleRow: View {
 private struct ScheduleSettingsPage: View {
   @ObservedObject var viewModel: SettingsViewModel
   @ObservedObject private var services = Services.shared
+  let section: SettingsSection
 
   var body: some View {
     let _ = services.uiRevision
     let cfg = services.config
+    let template = selectedTemplate(cfg)
     let now = nowClock()
-    let snap = services.snapshot
     let todayHasOverride = hasOverride(cfg, dateKey: now.dateKey)
-    let currentTemplate = selectedTemplate(cfg)
-    let isBuiltInPreset = (cfg.selectedTemplateId == "high-school" || cfg.selectedTemplateId == "university")
-    let displayedSegments: [Segment] = if viewModel.viewingTodayPlan {
-      sortedByStart(services.currentEffectiveSegments)
-    } else {
-      sortedByStart(currentTemplate?.segments ?? [])
-    }
+    let displayedSegments = sortedByStart(viewModel.viewingTodayPlan
+      ? services.currentEffectiveSegments : template?.segments ?? [])
+    let permanent = !viewModel.viewingTodayPlan
 
     VStack(alignment: .leading, spacing: 14) {
-      // 非阻断通知栏
       if !viewModel.noticeText.isEmpty {
-        HStack(spacing: 10) {
-          Image(
-            systemName: viewModel.noticeIsError
-              ? "exclamationmark.triangle.fill"
-              : "checkmark.circle.fill"
-          )
-          .foregroundStyle(viewModel.noticeIsError ? Color.orange : Color.green)
-          Text(viewModel.noticeText)
-            .font(.system(size: 13))
-          Spacer()
-          Button {
-            viewModel.noticeText = ""
-          } label: {
-            Image(systemName: "xmark")
-              .font(.system(size: 11, weight: .semibold))
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("关闭提示")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .adaptiveGlassCard(
-          cornerRadius: 12,
-          clearStyle: cfg.presentation.glassStyle == .clear,
-          tint: (viewModel.noticeIsError ? Color.orange : Color.green).opacity(0.16)
-        )
+        Label(viewModel.noticeText, systemImage: viewModel.noticeIsError
+              ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+          .font(.callout)
+          .foregroundStyle(viewModel.noticeIsError ? Color.orange : Color.secondary)
+          .accessibilityAddTraits(.updatesFrequently)
       }
-
-      // 页首：标题、状态徽标与显眼的“新增时段”主入口
-      HStack(alignment: .top, spacing: 12) {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("作息计划")
-            .font(.system(size: 26, weight: .semibold))
-          Text("管理一周的作息安排，包括上课、课间与午休。")
-            .font(.system(size: 12.5))
-            .foregroundStyle(.secondary)
-          AdaptiveGlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-              StatusChip(text: headerNowChipText(snap: snap), accent: true)
-              StatusChip(text: "今天 \(now.month)/\(now.day) \(Formatters.weekdayLabel(now.weekday))", accent: false)
-            }
-          }
-        }
-        Spacer()
-        Button {
-          viewModel.openEditor(segment: nil, defaultPermanent: !viewModel.viewingTodayPlan)
-        } label: {
-          Label("新增时段", systemImage: "plus")
-        }
-        .adaptiveGlassButton(prominent: true)
-        .accessibilityLabel("新增时段")
-      }
-
-      // 模板与生效星期卡片
       SettingsCard {
-        VStack(alignment: .leading, spacing: 14) {
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-              templateSelectorRow(cfg: cfg)
-              Spacer(minLength: 10)
-              planScopePicker(todayHasOverride: todayHasOverride)
-                .frame(width: 240)
-            }
-            VStack(alignment: .leading, spacing: 10) {
-              templateSelectorRow(cfg: cfg)
-              planScopePicker(todayHasOverride: todayHasOverride)
-            }
-          }
-
-          Text(templateStatusLine(cfg: cfg, currentTemplate: currentTemplate, now: now, todayHasOverride: todayHasOverride))
-            .font(.system(size: 12))
-            .foregroundStyle(todayHasOverride ? Color.accentColor : Color.secondary)
-
-          DisclosureGroup("修改模板名称", isExpanded: $viewModel.showTemplateRename) {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("模板名称")
-                .font(.system(size: 12.5, weight: .medium))
-              TextField(
-                "例如：我的高中课表",
-                text: Binding(
-                  get: { viewModel.templateNameDraft },
-                  set: { viewModel.updateTemplateNameDraft($0) }
-                )
-              )
-              .textFieldStyle(.roundedBorder)
-              .onSubmit {
-                viewModel.commitTemplateName()
-              }
-              .accessibilityLabel("模板名称")
-              Text("修改名称后自动保存。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-            }
-            .padding(.top, 8)
-          }
-
-          VStack(alignment: .leading, spacing: 8) {
-            Text("生效星期")
-              .font(.system(size: 13.5, weight: .semibold))
-            AdaptiveGlassGroup(spacing: 6) {
-              HStack(spacing: 6) {
-                ForEach(1...7, id: \.self) { day in
-                  let active = currentTemplate?.isActive(on: day) ?? false
-                  Button {
-                    guard let tpl = currentTemplate else { return }
-                    var next = tpl.activeWeekdays
-                    if let idx = next.firstIndex(of: day) {
-                      next.remove(at: idx)
-                    } else {
-                      next.append(day)
-                    }
-                    services.setActiveWeekdays(next)
-                  } label: {
-                    Text(Formatters.weekdayLabel(day))
-                      .font(.system(size: 12.5, weight: active ? .semibold : .regular))
-                      .frame(width: 48, height: 30)
-                      .foregroundStyle(active ? Color.accentColor : Color.primary)
-                      .adaptiveGlassCapsule(
-                        tint: active ? .accentColor : nil,
-                        clearStyle: cfg.presentation.glassStyle == .clear,
-                        interactive: true
-                      )
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityLabel("\(Formatters.weekdayLabel(day))，\(active ? "已启用" : "未启用")")
-                }
+        VStack(alignment: .leading, spacing: 10) {
+          Picker("模板", selection: Binding(
+            get: { services.config.selectedTemplateId },
+            set: { id in
+              viewModel.commitTemplateName()
+              var error = ""
+              if services.selectTemplate(id, error: &error) {
+                viewModel.syncDraftsFromConfig()
+                viewModel.noticeText = ""
+              } else {
+                showError(error)
               }
             }
+          )) {
+            ForEach(cfg.templates) { Text($0.name).tag($0.id) }
+          }
+          .frame(maxWidth: 320)
+          if section != .templates {
+            Picker("查看的作息计划", selection: $viewModel.viewingTodayPlan) {
+              Text("常规模板").tag(false)
+              Text(todayHasOverride ? "今天的计划 · 临时" : "今天的计划").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 330)
+            Text(templateStatusLine(template, now: now, todayHasOverride: todayHasOverride))
+              .font(.caption)
+              .foregroundStyle(.secondary)
           }
         }
       }
 
-      // 时段安排卡片（操作栏 + 分组时段列表 + 可展开时间轴 + 可展开课表预览）
-      SettingsCard {
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            Text("时段安排")
-              .font(.system(size: 16, weight: .semibold))
-            Spacer()
-            AdaptiveGlassGroup(spacing: 8) {
-              HStack(spacing: 8) {
-                Button("恢复默认…") {
-                  viewModel.showRestoreConfirm = true
-                }
-                .adaptiveGlassButton(prominent: false)
-                .disabled(!isBuiltInPreset)
-                .help(isBuiltInPreset ? "恢复当前内置预设的默认作息" : "仅内置高中和大学模板可恢复预设")
-
-                Button("撤销今日调整") {
-                  services.clearTodayOverride()
-                  viewModel.noticeIsError = false
-                  viewModel.noticeText = "已撤销今天的临时调整，恢复按常规模板执行。"
-                }
-                .adaptiveGlassButton(prominent: false)
-                .disabled(!todayHasOverride)
-                .help(todayHasOverride ? "撤销今天的临时覆盖，恢复按常规模板执行" : "今天没有临时调整可撤销")
-              }
-            }
-          }
-
-          if displayedSegments.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-              Text(viewModel.viewingTodayPlan ? "今天没有安排的时段。" : "模板还没有安排时段。")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-              Button("添加时段") {
-                viewModel.openEditor(segment: nil, defaultPermanent: !viewModel.viewingTodayPlan)
+      switch section {
+      case .schedule:
+        if permanent, let template { weekdayControls(template) }
+        SettingsCard {
+          VStack(alignment: .leading, spacing: 12) {
+            HStack {
+              Text("时段安排").font(.headline)
+              Spacer()
+              Button("新增时段", systemImage: "plus") {
+                viewModel.openEditor(segment: nil, defaultPermanent: permanent)
               }
               .adaptiveGlassButton(prominent: true)
             }
-            .padding(.vertical, 8)
-          } else {
-            groupedSegmentList(displayedSegments)
-          }
-
-          Divider()
-
-          DisclosureGroup("时间轴 · 拖动调整时段", isExpanded: $viewModel.showTimeline) {
-            InteractiveTimelineView(
-              model: viewModel.timelineModel,
-              segments: displayedSegments,
-              viewingTodayPlan: viewModel.viewingTodayPlan,
-              snapMinutes: cfg.presentation.timelineSnapMinutes,
-              onChangeSnap: { newSnap in
-                var next = cfg.presentation
-                next.timelineSnapMinutes = newSnap
-                services.updatePresentation(next)
-              },
-              onCommitDrag: { segId, newStart, newEnd in
-                viewModel.applyTimelineDragEdit(segmentId: segId, startMinute: newStart, endMinute: newEnd)
-              },
-              onEditSegment: { seg in
-                viewModel.openEditor(segment: seg, defaultPermanent: !viewModel.viewingTodayPlan)
-              },
-              onCreateAtMinute: { minute in
-                viewModel.openNewEditorAt(minute: minute, defaultPermanent: !viewModel.viewingTodayPlan)
-              },
-              onNoticeError: { message in
-                viewModel.noticeIsError = true
-                viewModel.noticeText = message
+            if displayedSegments.isEmpty {
+              Text(permanent ? "模板还没有安排时段。" : "今天没有安排的时段。")
+                .foregroundStyle(.secondary)
+            } else {
+              groupedSegmentList(displayedSegments)
+            }
+            if !permanent && todayHasOverride {
+              Button("撤销今日调整") {
+                if services.clearTodayOverride() {
+                  viewModel.noticeIsError = false
+                  viewModel.noticeText = "已撤销今天的临时调整，恢复按常规模板执行。"
+                } else {
+                  showError("无法撤销今日调整，请检查配置文件夹的写入权限。")
+                }
               }
-            )
-            .padding(.top, 8)
-          }
-
-          Divider()
-
-          DisclosureGroup("课表预览", isExpanded: $viewModel.showTimetable) {
-            WeeklyTimetableGridView(
-              segments: displayedSegments,
-              schedule: currentTemplate,
-              permanent: !viewModel.viewingTodayPlan,
-              todayDateKey: now.dateKey,
-              onEditSegment: { seg in
-                viewModel.openEditor(segment: seg, defaultPermanent: !viewModel.viewingTodayPlan)
-              }
-            )
-            .padding(.top, 8)
+            }
           }
         }
-      }
-
-      // 可展开的今日概览卡片
-      SettingsCard {
-        DisclosureGroup("今日概览", isExpanded: $viewModel.showTodayOverview) {
-          todayOverviewBody(cfg: cfg, now: now, snap: snap, todayHasOverride: todayHasOverride)
-            .padding(.top, 10)
+      case .timeline:
+        SettingsCard {
+          InteractiveTimelineView(
+            model: viewModel.timelineModel,
+            segments: displayedSegments,
+            viewingTodayPlan: !permanent,
+            snapMinutes: cfg.presentation.timelineSnapMinutes,
+            onChangeSnap: { newSnap in
+              var next = services.config.presentation
+              next.timelineSnapMinutes = newSnap
+              services.updatePresentation(next)
+            },
+            onCommitDrag: { id, start, end in
+              viewModel.applyTimelineDragEdit(segmentId: id, startMinute: start, endMinute: end)
+            },
+            onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent) },
+            onCreateAtMinute: { viewModel.openNewEditorAt(minute: $0, defaultPermanent: permanent) },
+            onNoticeError: showError
+          )
+          .id(permanent ? cfg.selectedTemplateId : now.dateKey)
         }
+      case .timetable:
+        SettingsCard {
+          WeeklyTimetableGridView(
+            segments: displayedSegments,
+            schedule: template,
+            permanent: permanent,
+            todayDateKey: now.dateKey,
+            onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent) }
+          )
+        }
+        SettingsCard {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("今日概览").font(.headline)
+            todayOverviewBody(cfg: cfg, now: now, snap: services.snapshot, todayHasOverride: todayHasOverride)
+          }
+        }
+      case .templates:
+        SettingsCard {
+          VStack(alignment: .leading, spacing: 10) {
+            TextField("模板名称", text: Binding(
+              get: { viewModel.templateNameDraft },
+              set: { viewModel.updateTemplateNameDraft($0) }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .onSubmit { viewModel.commitTemplateName() }
+            HStack {
+              Button("新增模板") { viewModel.openAddTemplate() }
+                .adaptiveGlassButton(prominent: true)
+              Button("恢复默认…") { viewModel.showRestoreConfirm = true }
+                .disabled(!["high-school", "university"].contains(cfg.selectedTemplateId))
+            }
+          }
+        }
+      default:
+        EmptyView()
       }
     }
-    .onAppear {
-      viewModel.syncDraftsFromConfig()
-    }
-    .sheet(item: $viewModel.activeEditor) { editor in
-      SegmentEditorSheet(editor: editor)
-    }
-    .sheet(item: $viewModel.addTemplateSheet) { sheetModel in
-      AddTemplateSheet(model: sheetModel)
-    }
+    .onAppear { viewModel.syncDraftsFromConfig() }
+    .sheet(item: $viewModel.addTemplateSheet) { AddTemplateSheet(model: $0) }
     .alert("恢复默认作息", isPresented: $viewModel.showRestoreConfirm) {
       Button("取消", role: .cancel) {}
       Button("恢复默认", role: .destructive) {
-        var err = ""
-        if services.restorePreset(error: &err) {
+        viewModel.commitTemplateName()
+        var error = ""
+        if services.restorePreset(error: &error) {
           viewModel.syncDraftsFromConfig()
           viewModel.noticeIsError = false
           viewModel.noticeText = "模板已恢复为随包预设。"
         } else {
-          viewModel.noticeIsError = true
-          viewModel.noticeText = "恢复失败：\(err)"
+          showError(error)
         }
       }
     } message: {
-      Text("是否将当前模板恢复为随包预设？常规模板的自定义时段会被覆盖；今天的临时调整不会被清除。")
+      Text("将常规模板恢复为随包预设，保留今天的临时调整。")
     }
   }
 
-  @ViewBuilder
-  private func templateSelectorRow(cfg: AppConfig) -> some View {
-    HStack(spacing: 10) {
-      Text("模板")
-        .font(.system(size: 13.5, weight: .medium))
-      Picker(
-        "模板",
-        selection: Binding(
-          get: { cfg.selectedTemplateId },
-          set: { newId in
-            viewModel.commitTemplateName()
-            viewModel.timelineModel.resetDrag()
-            var err = ""
-            _ = services.selectTemplate(newId, error: &err)
-            viewModel.syncDraftsFromConfig()
+  private func weekdayControls(_ template: Schedule) -> some View {
+    SettingsCard {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("模板重复星期").font(.headline)
+        HStack(spacing: 6) {
+          ForEach(1...7, id: \.self) { day in
+            let active = template.isActive(on: day)
+            Toggle(Formatters.weekdayLabel(day), isOn: Binding(
+              get: { active },
+              set: { enabled in
+                var days = template.activeWeekdays.filter { $0 != day }
+                if enabled { days.append(day) }
+                saveWeekdays(days)
+              }
+            ))
+            .toggleStyle(.button)
+            .tint(active ? .accentColor : nil)
           }
-        )
-      ) {
-        ForEach(cfg.templates) { tpl in
-          Text(tpl.name).tag(tpl.id)
+        }
+        HStack {
+          Button("周一至周五") { saveWeekdays(Array(1...5)) }
+          Button("周末") { saveWeekdays([6, 7]) }
+          Button("每天") { saveWeekdays(Array(1...7)) }
         }
       }
-      .labelsHidden()
-      .frame(minWidth: 160, maxWidth: 260)
-
-      Button("新增模板") {
-        viewModel.openAddTemplate()
-      }
-      .adaptiveGlassButton(prominent: false)
     }
   }
 
-  @ViewBuilder
-  private func planScopePicker(todayHasOverride: Bool) -> some View {
-    Picker(
-      "查看的作息计划",
-      selection: Binding(
-        get: { viewModel.viewingTodayPlan },
-        set: { next in
-          viewModel.timelineModel.resetDrag()
-          viewModel.viewingTodayPlan = next
-        }
-      )
-    ) {
-      Text("常规模板").tag(false)
-      Text("今天的计划\(todayHasOverride ? " · 临时" : "")").tag(true)
+  private func saveWeekdays(_ days: [Int]) {
+    var error = ""
+    if services.setActiveWeekdays(days, error: &error) {
+      viewModel.noticeText = ""
+      viewModel.noticeIsError = false
+    } else {
+      showError(error)
     }
-    .pickerStyle(.segmented)
-    .labelsHidden()
   }
 
-  private func templateStatusLine(
-    cfg: AppConfig,
-    currentTemplate: Schedule?,
-    now: WallClock,
-    todayHasOverride: Bool
-  ) -> String {
-    if todayHasOverride {
-      return "今天使用临时调整，常规模板未被改写。"
-    }
-    guard let tpl = currentTemplate else {
-      return "没有可用的模板。"
-    }
-    if !tpl.isActive(on: now.weekday) {
-      return "今天不是该模板的生效日，桌面组件会显示“今天暂无安排”。"
-    }
-    return "今天按常规模板执行。修改后立即按新时段重新定位。"
+  private func showError(_ message: String) {
+    viewModel.noticeText = message
+    viewModel.noticeIsError = true
+  }
+
+  private func templateStatusLine(_ template: Schedule?, now: WallClock, todayHasOverride: Bool) -> String {
+    if todayHasOverride { return "今天使用临时调整。" }
+    if template?.isActive(on: now.weekday) == true { return "今天按常规模板执行。" }
+    return "今天没有安排。"
   }
 
   private struct SegmentGroup: Identifiable {
@@ -1746,8 +1623,7 @@ private struct SegmentEditorSheet: View {
       }
     }
     .padding(22)
-    .frame(width: 720)
-    .adaptiveTranslucentSheet()
+    .frame(maxWidth: 720)
     .alert("删除时段", isPresented: $editor.showDeleteConfirm) {
       Button("取消", role: .cancel) {}
       Button("删除", role: .destructive) {

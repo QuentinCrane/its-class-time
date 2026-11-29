@@ -242,10 +242,11 @@ final class Services: ObservableObject, @unchecked Sendable {
       next.templates[idx].segments = segments
     }
     bumpRevision(&next)
-    configStorage = next
-    persistConfigLocked()
-    recomputeLocked()
-    persistRuntimeLocked()
+    guard commitConfigLocked(next) else {
+      lock.unlock()
+      error = "无法保存时段，请检查配置文件夹的写入权限"
+      return false
+    }
     lock.unlock()
 
     notifyChanged(.all)
@@ -359,39 +360,36 @@ final class Services: ObservableObject, @unchecked Sendable {
       lock.unlock()
       return false
     }
-    let cfgURL = dataDirURL.appendingPathComponent("config.json")
-    guard writeAtomic(url: cfgURL, content: serializeConfig(next)) else {
+    guard commitConfigLocked(next) else {
       lock.unlock()
       error = "无法保存配置，请检查配置文件夹的写入权限"
       return false
     }
-    configStorage = next
-    recomputeLocked()
     lock.unlock()
 
     notifyChanged(.all)
     return true
   }
 
-  func renameTemplate(id: String, name: String) {
+  func renameTemplate(id: String, name: String) -> Bool {
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
+    guard !trimmed.isEmpty else { return false }
     lock.lock()
     guard let idx = configStorage.templates.firstIndex(where: { $0.id == id }) else {
       lock.unlock()
-      return
+      return false
     }
     if configStorage.templates[idx].name == trimmed {
       lock.unlock()
-      return
+      return true
     }
-    configStorage.templates[idx].name = trimmed
-    bumpRevision(&configStorage)
-    _ = persistConfigLocked()
-    recomputeLocked()
+    var next = configStorage
+    next.templates[idx].name = trimmed
+    let saved = commitConfigLocked(next)
     lock.unlock()
 
-    notifyChanged(.all)
+    if saved { notifyChanged(.snapshot) }
+    return saved
   }
 
   @discardableResult
@@ -407,32 +405,47 @@ final class Services: ObservableObject, @unchecked Sendable {
       lock.unlock()
       return true
     }
-    configStorage.selectedTemplateId = templateId
-    bumpRevision(&configStorage)
-    persistConfigLocked()
-    recomputeLocked()
+    var next = configStorage
+    next.selectedTemplateId = templateId
+    bumpRevision(&next)
+    guard commitConfigLocked(next) else {
+      lock.unlock()
+      error = "无法切换模板，请检查配置文件夹的写入权限"
+      return false
+    }
     lock.unlock()
 
     notifyChanged(.all)
     return true
   }
 
-  func setActiveWeekdays(_ weekdays: [Int]) {
+  func setActiveWeekdays(_ weekdays: [Int], error: inout String) -> Bool {
+    error = ""
     lock.lock()
     guard let idx = configStorage.templates.firstIndex(
       where: { $0.id == configStorage.selectedTemplateId }
     ) else {
       lock.unlock()
-      return
+      error = "找不到当前模板"
+      return false
     }
     let uniqueSorted = Array(Set(weekdays.filter { (1...7).contains($0) })).sorted()
-    configStorage.templates[idx].activeWeekdays = uniqueSorted
-    bumpRevision(&configStorage)
-    persistConfigLocked()
-    recomputeLocked()
+    guard configStorage.templates[idx].activeWeekdays != uniqueSorted else {
+      lock.unlock()
+      return true
+    }
+    var next = configStorage
+    next.templates[idx].activeWeekdays = uniqueSorted
+    bumpRevision(&next)
+    guard commitConfigLocked(next) else {
+      lock.unlock()
+      error = "无法保存重复星期，请检查配置文件夹的写入权限"
+      return false
+    }
     lock.unlock()
 
     notifyChanged(.all)
+    return true
   }
 
   @discardableResult
@@ -453,27 +466,30 @@ final class Services: ObservableObject, @unchecked Sendable {
       error = "这是自定义模板，没有可恢复的随包预设"
       return false
     }
-    configStorage.templates[idx].segments = match.segments
-    configStorage.templates[idx].name = match.name
-    configStorage.templates[idx].activeWeekdays = match.activeWeekdays
-    bumpRevision(&configStorage)
-    persistConfigLocked()
-    recomputeLocked()
+    var next = configStorage
+    next.templates[idx] = match
+    bumpRevision(&next)
+    guard commitConfigLocked(next) else {
+      lock.unlock()
+      error = "无法恢复默认作息，请检查配置文件夹的写入权限"
+      return false
+    }
     lock.unlock()
 
     notifyChanged(.all)
     return true
   }
 
-  func clearTodayOverride() {
+  func clearTodayOverride() -> Bool {
     lock.lock()
-    removeOverride(&configStorage, dateKey: nowClock().dateKey)
-    bumpRevision(&configStorage)
-    persistConfigLocked()
-    recomputeLocked()
+    var next = configStorage
+    removeOverride(&next, dateKey: nowClock().dateKey)
+    bumpRevision(&next)
+    let saved = commitConfigLocked(next)
     lock.unlock()
 
-    notifyChanged(.all)
+    if saved { notifyChanged(.all) }
+    return saved
   }
 
   func refresh() {
@@ -534,6 +550,15 @@ final class Services: ObservableObject, @unchecked Sendable {
   }
 
   // —— 内部辅助 ——
+
+  private func commitConfigLocked(_ next: AppConfig) -> Bool {
+    guard next != configStorage else { return true }
+    let url = dataDirURL.appendingPathComponent("config.json")
+    guard writeAtomic(url: url, content: serializeConfig(next)) else { return false }
+    configStorage = next
+    recomputeLocked()
+    return true
+  }
 
   private func recomputeLocked() {
     let now = nowClock()
