@@ -39,15 +39,18 @@ final class VisualAlertController {
   func showBoundary(_ alert: BoundaryAlert) {
     let config = Services.shared.config
     guard config.notifications.enabled, !config.notifications.muted else { return }
-    show(alert, config: config)
+    show(alert, config: config, hideInFullscreen: config.presentation.hideInFullscreen)
   }
 
   func showPreview() -> String {
     let config = Services.shared.config
-    guard config.notifications.visuals.hasEnabledEffect else { return "请先开启一种到点效果。" }
+    guard config.notifications.visuals.hasEnabledEffect else {
+      return "请先开启“全屏边缘闪光提醒”或“掉落 3D 放大时钟提醒”后再预览。"
+    }
     let now = nowClock()
     let snapshot = evaluate(Services.shared.plan(for: now).segments, now: now)
-    if show(BoundaryAlert.preview(snapshot: snapshot, now: now), config: config) {
+    let alert = BoundaryAlert.preview(snapshot: snapshot, now: now)
+    if show(alert, config: config, hideInFullscreen: false) {
       return "已预览视觉效果。悬停可以留住时钟，点击即可关闭。"
     }
     return "当前显示器无法显示视觉效果。"
@@ -62,11 +65,11 @@ final class VisualAlertController {
   }
 
   @discardableResult
-  private func show(_ alert: BoundaryAlert, config: AppConfig) -> Bool {
+  private func show(_ alert: BoundaryAlert, config: AppConfig, hideInFullscreen: Bool) -> Bool {
     let settings = config.notifications.visuals
     let presentation = config.presentation
     guard settings.hasEnabledEffect, let screen = DisplayCatalog.findScreen(id: presentation.monitorId),
-          !presentation.hideInFullscreen || !DisplayCatalog.hasFullscreenWindow(on: screen) else { return false }
+          !hideInFullscreen || !DisplayCatalog.hasFullscreenWindow(on: screen) else { return false }
 
     stop()
     let area = DisplayCatalog.widgetFrame(screen, presentation: presentation)
@@ -77,11 +80,11 @@ final class VisualAlertController {
     )
     if settings.screenEdgeFlash {
       let flash = highContrast ? accent : (WidgetPalette.color(fromHex: settings[.flash]) ?? accent)
-      showFlash(in: area, color: flash, reduceMotion: reduceMotion, hideInFullscreen: presentation.hideInFullscreen)
+      showFlash(in: area, color: flash, reduceMotion: reduceMotion, hideInFullscreen: hideInFullscreen)
     }
     if settings.dropClockAlert {
       showClock(in: area, alert: alert, settings: settings, accent: accent, reduceMotion: reduceMotion,
-                hideInFullscreen: presentation.hideInFullscreen)
+                hideInFullscreen: hideInFullscreen)
     }
     return true
   }

@@ -55,7 +55,6 @@ struct VisualAlertOptions: View {
           }
           Button("测试视觉提醒") { viewModel.visualFeedback = viewModel.onTestVisual() }
             .adaptiveGlassButton(prominent: true)
-            .disabled(!settings.hasEnabledEffect)
           if !viewModel.visualFeedback.isEmpty {
             Text(viewModel.visualFeedback).font(.caption).foregroundStyle(.secondary)
           }
