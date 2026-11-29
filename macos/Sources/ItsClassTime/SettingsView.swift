@@ -1078,11 +1078,19 @@ private struct ScheduleSettingsPage: View {
 
       switch section {
       case .schedule:
+        let todaySnapshot = evaluate(todayPlan.segments, now: now)
         if permanent, let template { weekdayControls(template) }
         SettingsCard {
           VStack(alignment: .leading, spacing: 12) {
             HStack {
-              Text("时段安排").font(.headline)
+              VStack(alignment: .leading, spacing: 4) {
+                Text("时段安排").font(.headline)
+                Text(scheduleSummary(at: now, snapshot: todaySnapshot))
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                  .monospacedDigit()
+                  .fixedSize(horizontal: false, vertical: true)
+              }
               Spacer()
               Button("新增时段", systemImage: "plus") {
                 viewModel.openEditor(segment: nil, defaultPermanent: permanent, planClock: now, planConfig: cfg)
@@ -1163,7 +1171,11 @@ private struct ScheduleSettingsPage: View {
         SettingsCard {
           VStack(alignment: .leading, spacing: 10) {
             Text("今日概览").font(.headline)
-            todayOverviewBody(cfg: cfg, now: now, segments: todayPlan.segments, todayHasOverride: todayHasOverride)
+            todayOverviewBody(
+              snapshot: evaluate(todayPlan.segments, now: now),
+              isRestDay: template?.isActive(on: now.weekday) == false,
+              todayHasOverride: todayHasOverride
+            )
           }
         }
       case .templates:
@@ -1256,6 +1268,20 @@ private struct ScheduleSettingsPage: View {
     return "今天没有安排。"
   }
 
+  private func scheduleSummary(at now: WallClock, snapshot: Snapshot) -> String {
+    let date = "今天 \(now.month)/\(now.day) · "
+    if let current = snapshot.current {
+      let kind = current.kind == .focus && current.focusOrdinal > 0
+        ? "第 \(current.focusOrdinal) 节"
+        : Formatters.segmentKindLabel(current.kind)
+      return "\(date)\(kind) \(Formatters.range(current))"
+    }
+    if let next = snapshot.next {
+      return "\(date)下一段 \(Formatters.clock(next.start))"
+    }
+    return date + (snapshot.hasSchedule ? "作息已结束" : "没有安排")
+  }
+
   private struct SegmentGroup: Identifiable {
     let id: String
     let title: String
@@ -1337,84 +1363,49 @@ private struct ScheduleSettingsPage: View {
     }
   }
 
-  @ViewBuilder
   private func todayOverviewBody(
-    cfg: AppConfig,
-    now: WallClock,
-    segments source: [Segment],
-    todayHasOverride: Bool
+    snapshot: Snapshot, isRestDay: Bool, todayHasOverride: Bool
   ) -> some View {
-    let segments = sortedByStart(source)
-    let snap = evaluate(segments, now: now)
     VStack(alignment: .leading, spacing: 8) {
-      if segments.isEmpty {
+      if !snapshot.hasSchedule {
         if todayHasOverride {
           Text("今天的计划为空。").font(.system(size: 12.5)).foregroundStyle(.secondary)
-        } else if let tpl = selectedTemplate(cfg), !tpl.isActive(on: now.weekday) {
+        } else if isRestDay {
           Text("今天未启用此模板（休息日）。").font(.system(size: 12.5)).foregroundStyle(.secondary)
         } else {
           Text("今天没有安排的时段。").font(.system(size: 12.5)).foregroundStyle(.secondary)
         }
-      } else {
-        if let cur = snap.current {
-          let total = cur.durationMinutes
-          let elapsed = Int((Double(total) * snap.progress).rounded())
-          let name = (cur.kind == .focus && cur.focusOrdinal > 0)
-            ? "第 \(cur.focusOrdinal) 节 · \(cur.label)"
-            : cur.label
-          Text("当前：\(name)")
-            .font(.system(size: 13.5, weight: .semibold))
-          Text("进行 \(Formatters.minutes(elapsed)) / \(Formatters.minutes(total))（\(Formatters.percent(snap.progress))），结束于 \(Formatters.clock(cur.end))")
+      } else if let current = snapshot.current {
+        let total = current.durationMinutes
+        let elapsed = Int((Double(total) * snapshot.progress).rounded())
+        Text("当前：\(overviewName(current))")
+          .font(.system(size: 13.5, weight: .semibold))
+        Text("进行 \(Formatters.minutes(elapsed)) / \(Formatters.minutes(total))（\(Formatters.percent(snapshot.progress))），结束于 \(Formatters.clock(current.end))")
+          .font(.system(size: 12))
+          .monospacedDigit()
+          .foregroundStyle(.secondary)
+        if let next = snapshot.next {
+          Text("下一时段 \(overviewName(next)) \(Formatters.clock(next.start))")
             .font(.system(size: 12))
             .monospacedDigit()
             .foregroundStyle(.secondary)
-        } else if let nxt = snap.next {
-          Text("未在时段内 · 下一个 \(nxt.label) \(Formatters.clock(nxt.start))–\(Formatters.clock(nxt.end))")
-            .font(.system(size: 13.5, weight: .medium))
-        } else {
-          Text("今天到此结束。")
-            .font(.system(size: 13.5, weight: .medium))
         }
-
-        Divider()
-
-        Text("今天的时段列表")
-          .font(.system(size: 12))
-          .foregroundStyle(.secondary)
-
-        VStack(spacing: 4) {
-          ForEach(segments) { seg in
-            let isCurrent = (snap.current?.id == seg.id)
-            let color = WidgetPalette.kindColor(seg.kind)
-            HStack(spacing: 8) {
-              Text(Formatters.clock(seg.start))
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .leading)
-              Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-              Text(seg.label)
-                .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
-                .lineLimit(1)
-              Spacer()
-              Text(Formatters.range(seg))
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-              RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isCurrent ? color.opacity(0.16) : Color.clear)
-            )
-          }
-        }
+      } else if let next = snapshot.next {
+        Text("未在时段内 · 下一个 \(next.label) \(Formatters.range(next))")
+          .font(.system(size: 13.5, weight: .medium))
+      } else {
+        Text("今天到此结束。")
+          .font(.system(size: 13.5, weight: .medium))
       }
     }
   }
 
-
+  private func overviewName(_ segment: SegmentRef) -> String {
+    if segment.kind == .focus && segment.focusOrdinal > 0 {
+      return "第 \(segment.focusOrdinal) 节 · \(segment.label)"
+    }
+    return segment.label
+  }
 }
 
 private struct SegmentRowView: View {
