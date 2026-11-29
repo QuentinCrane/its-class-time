@@ -25,7 +25,7 @@ final class TimelineEditorViewModel: ObservableObject {
 }
 
 private struct TimelineDragPreview {
-  let planTarget: TimelinePlanTarget
+  let planTarget: SchedulePlanTarget
   let segmentId: String
   let range: TimelineRange
 }
@@ -34,7 +34,7 @@ struct InteractiveTimelineView: View {
   @ObservedObject var model: TimelineEditorViewModel
   @GestureState private var dragPreview: TimelineDragPreview? = nil
   let segments: [Segment]
-  let planTarget: TimelinePlanTarget
+  let planTarget: SchedulePlanTarget
   let viewingTodayPlan: Bool
   let snapMinutes: Int
   let onChangeSnap: (Int) -> Void
@@ -267,7 +267,7 @@ struct InteractiveTimelineView: View {
 
 private struct TimelineSegmentBlockView: View {
   let segment: Segment
-  let planTarget: TimelinePlanTarget
+  let planTarget: SchedulePlanTarget
   let displayStart: Int
   let displayEnd: Int
   let width: CGFloat

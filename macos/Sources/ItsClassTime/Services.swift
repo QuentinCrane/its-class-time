@@ -9,9 +9,18 @@ import ServiceManagement
 enum SaveScope: Int, CaseIterable {
   case todayOnly = 0
   case permanent = 1
+
+  func segments(in config: AppConfig, at clock: WallClock) -> [Segment] {
+    switch self {
+    case .todayOnly:
+      return effectiveSegments(config, now: clock).segments
+    case .permanent:
+      return selectedTemplate(config)?.segments ?? []
+    }
+  }
 }
 
-struct TimelinePlanTarget: Hashable {
+struct SchedulePlanTarget: Hashable {
   let scope: SaveScope
   private let dateKey: String?
   private let templateId: String?
@@ -54,6 +63,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   static let shared = Services()
   static let staleTodayPlanMessage = "日期已变化，请重新打开今天的计划后再试。"
   static let staleTimelinePlanMessage = "时间轴显示的计划已变更，请重新拖动。"
+  static let staleDeleteTargetMessage = "删除目标已变更，请重新确认。"
 
   enum ChangeKind {
     case all
@@ -253,24 +263,55 @@ final class Services: ObservableObject, @unchecked Sendable {
   @discardableResult
   func applyScheduleEdit(
     _ segments: [Segment], scope: SaveScope, dateKey: String,
-    timelineTarget: TimelinePlanTarget? = nil, error: inout String
+    timelineTarget: SchedulePlanTarget? = nil, error: inout String
   ) -> Bool {
-    error = ""
     guard validateSegments(segments) else {
       error = "时段存在重叠或时间不合法"
       return false
     }
+    return commitScheduleEdit(scope: scope, dateKey: dateKey, error: &error) { config, error in
+      if let timelineTarget,
+         timelineTarget != SchedulePlanTarget(config: config, scope: scope, dateKey: dateKey) {
+        error = Self.staleTimelinePlanMessage
+        return nil
+      }
+      return segments
+    }
+  }
 
+  func deleteScheduleSegment(
+    _ segment: Segment, target: SchedulePlanTarget, at clock: WallClock, error: inout String
+  ) -> Bool {
+    let scope = target.scope
+    return commitScheduleEdit(scope: scope, dateKey: clock.dateKey, error: &error) { config, error in
+      let base = scope.segments(in: config, at: clock)
+      guard target == SchedulePlanTarget(config: config, scope: scope, dateKey: clock.dateKey),
+            base.first(where: { $0.id == segment.id }) == segment else {
+        error = Self.staleDeleteTargetMessage
+        return nil
+      }
+      let outcome = removeSegment(base, id: segment.id)
+      guard outcome.ok else {
+        error = outcome.message
+        return nil
+      }
+      return outcome.segments
+    }
+  }
+
+  private func commitScheduleEdit(
+    scope: SaveScope, dateKey: String, error: inout String,
+    makeSegments: (AppConfig, inout String) -> [Segment]?
+  ) -> Bool {
+    error = ""
     lock.lock()
     guard scope == .permanent || dateKey == nowClock().dateKey else {
       lock.unlock()
       error = Self.staleTodayPlanMessage
       return false
     }
-    if let timelineTarget,
-       timelineTarget != TimelinePlanTarget(config: configStorage, scope: scope, dateKey: dateKey) {
+    guard let segments = makeSegments(configStorage, &error) else {
       lock.unlock()
-      error = Self.staleTimelinePlanMessage
       return false
     }
     var next = configStorage

@@ -361,7 +361,7 @@ final class SettingsViewModel: ObservableObject {
   }
 
   func applyTimelineDragEdit(
-    segmentId: String, startMinute: Int, endMinute: Int, planClock: WallClock, target: TimelinePlanTarget
+    segmentId: String, startMinute: Int, endMinute: Int, planClock: WallClock, target: SchedulePlanTarget
   ) {
     let scope = target.scope
     let visibleScope: SaveScope = viewingTodayPlan ? .todayOnly : .permanent
@@ -374,14 +374,12 @@ final class SettingsViewModel: ObservableObject {
       return
     }
     let cfg = services.config
-    guard target == TimelinePlanTarget(config: cfg, scope: scope, dateKey: planClock.dateKey) else {
+    guard target == SchedulePlanTarget(config: cfg, scope: scope, dateKey: planClock.dateKey) else {
       noticeIsError = true
       noticeText = Services.staleTimelinePlanMessage
       return
     }
-    var base: [Segment] = permanent
-      ? (selectedTemplate(cfg)?.segments ?? [])
-      : effectiveSegments(cfg, now: planClock).segments
+    var base = scope.segments(in: cfg, at: planClock)
 
     guard let idx = base.firstIndex(where: { $0.id == segmentId }) else {
       noticeIsError = true
@@ -438,6 +436,12 @@ enum SegmentEditorMode {
   case edit(Segment)
 }
 
+struct SegmentDeleteConfirmation {
+  let target: SchedulePlanTarget
+  let segment: Segment
+  let message: String
+}
+
 @MainActor
 final class SegmentEditorViewModel: ObservableObject, Identifiable {
   let id = UUID()
@@ -456,7 +460,7 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   @Published var durationText: String
   @Published var sliderValue: Double
   @Published var strategy: ShiftStrategy = .keep
-  @Published var showDeleteConfirm: Bool = false
+  @Published var deleteConfirmation: SegmentDeleteConfirmation?
   @Published var saveErrorText: String = ""
   @Published var clockField: EditorClockField?
   @Published var clockDraft = Date(timeIntervalSinceReferenceDate: 0)
@@ -570,11 +574,7 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   }
 
   var baseSegments: [Segment] {
-    let cfg = Services.shared.config
-    if scope == .permanent {
-      return sortedByStart(selectedTemplate(cfg)?.segments ?? [])
-    }
-    return sortedByStart(effectiveSegments(cfg, now: planClock).segments)
+    sortedByStart(scope.segments(in: Services.shared.config, at: planClock))
   }
 
   private var isPlanDateCurrent: Bool {
@@ -747,19 +747,37 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
     }
   }
 
-  func performDelete() {
-    guard !isNewSegment else { return }
+  func requestDelete() {
+    guard !isNewSegment, deleteConfirmation == nil else { return }
     guard isPlanDateCurrent else {
       saveErrorText = Services.staleTodayPlanMessage
       return
     }
-    let outcome = removeSegment(baseSegments, id: segmentId)
-    guard outcome.ok else {
-      saveErrorText = outcome.message
+    let config = Services.shared.config
+    let base = scope.segments(in: config, at: planClock)
+    guard let segment = base.first(where: { $0.id == segmentId }) else {
+      saveErrorText = Services.staleDeleteTargetMessage
+      return
+    }
+    let destination = scope == .permanent
+      ? (selectedTemplate(config).map { "常规模板「\($0.name)」" } ?? "常规模板")
+      : "今天的计划（\(planClock.dateKey)）"
+    deleteConfirmation = SegmentDeleteConfirmation(
+      target: SchedulePlanTarget(config: config, scope: scope, dateKey: planClock.dateKey),
+      segment: segment,
+      message: "删除“\(segment.label)”（\(Formatters.range(segment))）？此操作会写入\(destination)，且无法撤销。"
+    )
+  }
+
+  func performDelete(_ confirmation: SegmentDeleteConfirmation) {
+    guard scope == confirmation.target.scope, confirmation.segment.id == segmentId else {
+      saveErrorText = Services.staleDeleteTargetMessage
       return
     }
     var err = ""
-    if Services.shared.applyScheduleEdit(outcome.segments, scope: scope, dateKey: planClock.dateKey, error: &err) {
+    if Services.shared.deleteScheduleSegment(
+      confirmation.segment, target: confirmation.target, at: planClock, error: &err
+    ) {
       onSaved(scope == .todayOnly ? "时段已从今天的计划中删除。" : "时段已从模板中删除。")
     } else {
       saveErrorText = err
@@ -1063,7 +1081,7 @@ private struct ScheduleSettingsPage: View {
         }
       case .timeline:
         let scope: SaveScope = permanent ? .permanent : .todayOnly
-        let target = TimelinePlanTarget(config: cfg, scope: scope, dateKey: now.dateKey)
+        let target = SchedulePlanTarget(config: cfg, scope: scope, dateKey: now.dateKey)
         SettingsCard {
           InteractiveTimelineView(
             model: viewModel.timelineModel,
@@ -1672,15 +1690,16 @@ private struct SegmentEditorView: View {
     }
     .padding(SegmentEditorLayout.editorPadding)
     .frame(maxWidth: SegmentEditorLayout.maximumEditorWidth)
-    .alert("删除时段", isPresented: $editor.showDeleteConfirm) {
+    .alert("删除时段", isPresented: Binding(
+      get: { editor.deleteConfirmation != nil },
+      set: { if !$0 { editor.deleteConfirmation = nil } }
+    ), presenting: editor.deleteConfirmation) { confirmation in
       Button("取消", role: .cancel) {}
       Button("删除", role: .destructive) {
-        editor.performDelete()
+        editor.performDelete(confirmation)
       }
-    } message: {
-      let name = editor.label.isEmpty ? "未命名时段" : editor.label
-      let target = (editor.scope == .permanent) ? "常规模板" : "今天的计划"
-      Text("删除“\(name)”？此操作会写入\(target)，且无法撤销。")
+    } message: { confirmation in
+      Text(confirmation.message)
     }
   }
 
@@ -1702,7 +1721,7 @@ private struct SegmentEditorView: View {
     HStack {
       if editor.existsInSelectedScope {
         Button(role: .destructive) {
-          editor.showDeleteConfirm = true
+          editor.requestDelete()
         } label: {
           Label("删除时段", systemImage: "trash")
         }
