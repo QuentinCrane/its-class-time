@@ -64,6 +64,8 @@ final class Services: ObservableObject, @unchecked Sendable {
   static let staleTodayPlanMessage = "日期已变化，请重新打开今天的计划后再试。"
   static let staleTimelinePlanMessage = "时间轴显示的计划已变更，请重新拖动。"
   static let staleDeleteTargetMessage = "删除目标已变更，请重新确认。"
+  static let staleEditorTargetMessage = "编辑目标已变更，请重新打开时段编辑器。"
+  static let staleEditorPreviewMessage = "作息计划已变更，请核对预览后重新保存。"
 
   enum ChangeKind {
     case all
@@ -273,6 +275,28 @@ final class Services: ObservableObject, @unchecked Sendable {
       if let timelineTarget,
          timelineTarget != SchedulePlanTarget(config: config, scope: scope, dateKey: dateKey) {
         error = Self.staleTimelinePlanMessage
+        return nil
+      }
+      return segments
+    }
+  }
+
+  func saveEditorSegments(
+    _ segments: [Segment], replacing base: [Segment],
+    target: SchedulePlanTarget, at clock: WallClock, error: inout String
+  ) -> Bool {
+    guard validateSegments(segments) else {
+      error = "时段存在重叠或时间不合法"
+      return false
+    }
+    let scope = target.scope
+    return commitScheduleEdit(scope: scope, dateKey: clock.dateKey, error: &error) { config, error in
+      guard target == SchedulePlanTarget(config: config, scope: scope, dateKey: clock.dateKey) else {
+        error = Self.staleEditorTargetMessage
+        return nil
+      }
+      guard sortedByStart(scope.segments(in: config, at: clock)) == base else {
+        error = Self.staleEditorPreviewMessage
         return nil
       }
       return segments
