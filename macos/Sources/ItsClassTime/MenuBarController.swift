@@ -94,11 +94,15 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     let pres = cfg.presentation
     let snap = Services.shared.snapshot
     let now = nowClock()
-    let muted = cfg.notifications.muted
+    let notifications = cfg.notifications
 
     let isActive = (snap.current != nil)
     let progress = isActive ? snap.progress : 0.0
-    button.image = cachedTemplateIcon(progress: progress, active: isActive, muted: muted)
+    button.image = cachedTemplateIcon(
+      progress: progress,
+      active: isActive,
+      muted: notifications.muted || !notifications.enabled
+    )
 
     let titleText = makeMenuBarTitle(mode: pres.menuBarDisplay, snapshot: snap, now: now)
     if titleText.isEmpty {
@@ -113,7 +117,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
       button.imagePosition = .imageLeading
     }
 
-    let summary = Formatters.statusSummary(snapshot: snap, muted: muted)
+    let summary = Formatters.statusSummary(snapshot: snap, notifications: notifications)
     button.toolTip = summary
     button.setAccessibilityTitle(summary)
 
@@ -223,7 +227,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     let snap = Services.shared.snapshot
 
     let statusLine = NSMenuItem(
-      title: Formatters.statusSummary(snapshot: snap, muted: cfg.notifications.muted),
+      title: Formatters.statusSummary(snapshot: snap, notifications: cfg.notifications),
       action: nil,
       keyEquivalent: ""
     )
@@ -276,7 +280,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     }
 
     contextMenu.addItem(.separator())
-    contextMenu.addItem(makeMenuItem("暂停提醒", checked: cfg.notifications.muted, tag: 8))
+    contextMenu.addItem(makeMenuItem(cfg.notifications.muted ? "恢复提醒" : "暂停提醒", tag: 8))
     contextMenu.addItem(.separator())
     contextMenu.addItem(makeMenuItem("退出 It's Class Time!", key: "q", tag: 9))
   }

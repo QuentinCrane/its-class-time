@@ -42,10 +42,9 @@ struct MenuBarPopoverView: View {
   var body: some View {
     let accent = model.activeColor
     let pres = model.presentation
-    let muted = model.notifications.muted
 
     VStack(alignment: .leading, spacing: 12) {
-      headerSection(accent: accent, muted: muted)
+      headerSection(accent: accent)
 
       if !model.effectiveSegments.isEmpty {
         compactTimelineStrip()
@@ -54,7 +53,7 @@ struct MenuBarPopoverView: View {
       Divider()
         .opacity(0.45)
 
-      quickToggleRow(visible: pres.visible, muted: muted)
+      quickToggleRow(visible: pres.visible, muted: model.notifications.muted)
 
       VStack(alignment: .leading, spacing: 9) {
         controlRow(title: "显示形式") {
@@ -131,7 +130,7 @@ struct MenuBarPopoverView: View {
   // MARK: - 顶部实时状态卡片
 
   @ViewBuilder
-  private func headerSection(accent: Color, muted: Bool) -> some View {
+  private func headerSection(accent: Color) -> some View {
     let snap = model.snapshot
     let progress = (snap.current != nil) ? snap.progress : 0.0
 
@@ -189,11 +188,12 @@ struct MenuBarPopoverView: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
 
-          if muted {
+          if let status = Formatters.notificationStatus(model.notifications) {
             Spacer(minLength: 4)
-            Label("已暂停", systemImage: "bell.slash.fill")
+            Label(status, systemImage: "bell.slash.fill")
               .font(.system(size: 10.5, weight: .medium))
               .foregroundStyle(.secondary)
+              .fixedSize()
           }
         }
       }
@@ -291,9 +291,10 @@ struct MenuBarPopoverView: View {
           onCommand(.toggleMute)
         } label: {
           HStack(spacing: 6) {
-            Image(systemName: muted ? "bell.slash.fill" : "bell.fill")
+            Image(systemName: muted ? "bell.fill" : "bell.slash.fill")
               .font(.system(size: 12.5, weight: .semibold))
-            Text(muted ? "提醒已暂停" : "提醒已开启")
+              .accessibilityHidden(true)
+            Text(muted ? "恢复提醒" : "暂停提醒")
               .font(.system(size: 12, weight: .medium))
               .lineLimit(1)
           }

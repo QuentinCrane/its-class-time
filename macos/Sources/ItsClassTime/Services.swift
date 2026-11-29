@@ -763,7 +763,14 @@ enum Formatters {
     }
   }
 
-  static func statusSummary(snapshot: Snapshot, muted: Bool) -> String {
+  static func notificationStatus(_ notifications: NotificationSettings) -> String? {
+    if !notifications.enabled {
+      return "提醒已关闭"
+    }
+    return notifications.muted ? "提醒已暂停" : nil
+  }
+
+  static func statusSummary(snapshot: Snapshot, notifications: NotificationSettings) -> String {
     var parts: [String] = ["“上课”时间到！"]
     if let current = snapshot.current {
       if current.kind == .focus {
@@ -778,8 +785,8 @@ enum Formatters {
     } else {
       parts.append("今天没有安排")
     }
-    if muted {
-      parts.append("提醒已暂停")
+    if let status = notificationStatus(notifications) {
+      parts.append(status)
     }
     return parts.joined(separator: " · ")
   }
