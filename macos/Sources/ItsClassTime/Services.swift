@@ -479,9 +479,14 @@ final class Services: ObservableObject, @unchecked Sendable {
   }
 
   @discardableResult
-  func addTemplate(name: String, copyCurrent: Bool, error: inout String) -> Bool {
+  func addTemplate(name: String, copyCurrent: Bool, matching source: Schedule?, error: inout String) -> Bool {
     error = ""
     lock.lock()
+    if copyCurrent, selectedTemplate(configStorage) != source {
+      lock.unlock()
+      error = "复制来源已变更，请重新打开新增模板。"
+      return false
+    }
     var next = configStorage
     guard createTemplate(&next, name: name, copyCurrent: copyCurrent, error: &error) else {
       lock.unlock()

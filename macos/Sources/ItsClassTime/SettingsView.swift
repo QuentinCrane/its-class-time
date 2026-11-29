@@ -52,14 +52,17 @@ private let appVersionString = "0.1.2"
 @MainActor
 final class AddTemplateViewModel: ObservableObject, Identifiable {
   let id = UUID()
+  let sourceTemplate: Schedule?
   @Published var name: String = "新模板"
-  @Published var copyCurrent: Bool = true
+  @Published var copyCurrent: Bool
   @Published var errorText: String = ""
 
   let onCreated: (String) -> Void
   let onCancel: () -> Void
 
-  init(onCreated: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+  init(sourceTemplate: Schedule?, onCreated: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+    self.sourceTemplate = sourceTemplate
+    copyCurrent = sourceTemplate != nil
     self.onCreated = onCreated
     self.onCancel = onCancel
   }
@@ -71,7 +74,9 @@ final class AddTemplateViewModel: ObservableObject, Identifiable {
       return
     }
     var err = ""
-    guard Services.shared.addTemplate(name: trimmed, copyCurrent: copyCurrent, error: &err) else {
+    guard Services.shared.addTemplate(
+      name: trimmed, copyCurrent: copyCurrent, matching: sourceTemplate, error: &err
+    ) else {
       errorText = "创建模板失败：\(err)"
       return
     }
@@ -338,9 +343,11 @@ final class SettingsViewModel: ObservableObject {
     noticeText = "模板已恢复为随包预设。"
   }
 
-  func openAddTemplate() {
+  func openAddTemplate(from templateId: String?) {
     commitTemplateName()
+    let config = Services.shared.config
     addTemplateSheet = AddTemplateViewModel(
+      sourceTemplate: templateId.flatMap { findTemplate(config, id: $0) },
       onCreated: { [weak self] message in
         self?.viewingTodayPlan = false
         self?.syncDraftsFromConfig()
@@ -1220,7 +1227,7 @@ private struct ScheduleSettingsPage: View {
             .textFieldStyle(.roundedBorder)
             .onSubmit { viewModel.commitTemplateName() }
             HStack {
-              Button("新增模板") { viewModel.openAddTemplate() }
+              Button("新增模板") { viewModel.openAddTemplate(from: template?.id) }
                 .adaptiveGlassButton(prominent: true)
               Button("恢复默认…") {
                 if let restorableTemplate { viewModel.requestPresetRestore(restorableTemplate) }
@@ -1528,7 +1535,9 @@ private struct AddTemplateSheet: View {
         Text("创建方式")
           .font(.system(size: 12.5, weight: .medium))
         Picker("模板创建方式", selection: $model.copyCurrent) {
-          Text("复制当前模板的时段和生效星期").tag(true)
+          if let source = model.sourceTemplate {
+            Text("复制「\(source.name)」的时段和生效星期").tag(true)
+          }
           Text("空白模板（默认周一至周五生效）").tag(false)
         }
         .pickerStyle(.radioGroup)
