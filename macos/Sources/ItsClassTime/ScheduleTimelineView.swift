@@ -9,7 +9,7 @@ import SwiftUI
 @MainActor
 final class TimelineEditorViewModel: ObservableObject {
   @Published var pxPerHour: Double = 90.0
-  @Published var hasInitialScroll: Bool = false
+  var horizontalOffset: CGFloat?
 
   func rangeAfterDragging(
     _ original: TimelineRange, mode: TimelineDragMode, deltaX: CGFloat, stepMinutes: Int
@@ -21,6 +21,115 @@ final class TimelineEditorViewModel: ObservableObject {
       deltaMinutes: deltaMinutes,
       stepMinutes: stepMinutes
     )
+  }
+}
+
+private struct TimelineScrollPosition: NSViewRepresentable {
+  let model: TimelineEditorViewModel
+  let initialOffset: CGFloat
+
+  func makeNSView(context: Context) -> Anchor { Anchor() }
+
+  func updateNSView(_ anchor: Anchor, context: Context) {
+    anchor.configure(model: model, initialOffset: initialOffset)
+  }
+
+  static func dismantleNSView(_ anchor: Anchor, coordinator: Void) {
+    anchor.detach()
+  }
+
+  final class Anchor: NSView {
+    private weak var model: TimelineEditorViewModel?
+    private weak var observedClip: NSClipView?
+    private var initialOffset: CGFloat = 0
+    private var needsRestore = true
+    private var restoreScheduled = false
+
+    func configure(model: TimelineEditorViewModel, initialOffset: CGFloat) {
+      if self.model !== model { detach() }
+      self.model = model
+      self.initialOffset = initialOffset
+      restoreAfterLayout()
+    }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if window == nil {
+        stopObserving()
+      } else {
+        restoreAfterLayout()
+      }
+    }
+
+    override func layout() {
+      super.layout()
+      restoreAfterLayout()
+    }
+
+    func detach() {
+      stopObserving()
+      model = nil
+    }
+
+    private func restoreAfterLayout() {
+      guard needsRestore, !restoreScheduled, window != nil, model != nil else { return }
+      restoreScheduled = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.restoreScheduled = false
+        self.restorePosition()
+      }
+    }
+
+    private func restorePosition() {
+      guard let model, window != nil, let scroll = enclosingScrollView, scroll.hasHorizontalScroller,
+            let document = scroll.documentView else { return }
+      observe(scroll.contentView)
+      let visible = scroll.documentVisibleRect
+      guard visible.width > 0, document.bounds.width > 0 else { return }
+      let maximum = max(0, document.bounds.width - visible.width)
+      // 首次进入时，如果全天已可见，等缩放或窗口变窄后再定位。
+      guard maximum > 0 || model.horizontalOffset != nil else { return }
+      needsRestore = false
+      let offset = min(maximum, max(0, model.horizontalOffset ?? initialOffset))
+      document.scroll(NSPoint(x: document.bounds.minX + offset, y: visible.minY))
+      recordPosition(in: scroll, document: document)
+    }
+
+    private func observe(_ clip: NSClipView) {
+      guard observedClip !== clip else { return }
+      stopObserving()
+      observedClip = clip
+      clip.postsBoundsChangedNotifications = true
+      clip.postsFrameChangedNotifications = true
+      for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+        NotificationCenter.default.addObserver(self, selector: #selector(clipChanged), name: name, object: clip)
+      }
+    }
+
+    private func stopObserving() {
+      needsRestore = true
+      guard let observedClip else { return }
+      NotificationCenter.default.removeObserver(self, name: nil, object: observedClip)
+      self.observedClip = nil
+    }
+
+    @objc private func clipChanged(_ notification: Notification) {
+      if needsRestore {
+        restoreAfterLayout()
+        return
+      }
+      guard window != nil, let scroll = enclosingScrollView, scroll.contentView === observedClip,
+            let document = scroll.documentView else { return }
+      recordPosition(in: scroll, document: document)
+    }
+
+    private func recordPosition(in scroll: NSScrollView, document: NSView) {
+      let visible = scroll.documentVisibleRect
+      guard visible.width > 0, document.bounds.width > 0 else { return }
+      let maximum = max(0, document.bounds.width - visible.width)
+      model?.horizontalOffset = min(maximum, max(0, visible.minX - document.bounds.minX))
+    }
   }
 }
 
@@ -114,133 +223,118 @@ struct InteractiveTimelineView: View {
         Spacer()
       }
 
-      ScrollViewReader { proxy in
-        ScrollView(.horizontal, showsIndicators: true) {
-          ZStack(alignment: .topLeading) {
-            // 不可见的整点锚点，用于首次打开时定位到首段附近。
-            HStack(spacing: 0) {
-              ForEach(0..<24, id: \.self) { hour in
-                Color.clear
-                  .frame(width: CGFloat(pxPerHour), height: 1)
-                  .id("timeline-hour-\(hour)")
-              }
-            }
-
-            // 空白背景命中区：双击空白处新增时段
-            Color.clear
-              .frame(width: totalWidth, height: canvasHeight)
-              .contentShape(Rectangle())
-              .gesture(
-                SpatialTapGesture(count: 2).onEnded { value in
-                  guard currentDragPreview == nil else { return }
-                  let rawMin = minuteForX(value.location.x)
-                  let snapped = max(0, snapToTimelineStep(rawMin, step: snapMinutes))
-                  if snapped >= 1439 {
-                    onNoticeError("所选时间太晚，请选择 23:58 或更早的时间新增时段。")
-                    return
-                  }
-                  onCreateAtMinute(snapped)
+      ScrollView(.horizontal, showsIndicators: true) {
+        ZStack(alignment: .topLeading) {
+          // 空白背景命中区：双击空白处新增时段
+          Color.clear
+            .frame(width: totalWidth, height: canvasHeight)
+            .contentShape(Rectangle())
+            .gesture(
+              SpatialTapGesture(count: 2).onEnded { value in
+                guard currentDragPreview == nil else { return }
+                let rawMin = minuteForX(value.location.x)
+                let snapped = max(0, snapToTimelineStep(rawMin, step: snapMinutes))
+                if snapped >= 1439 {
+                  onNoticeError("所选时间太晚，请选择 23:58 或更早的时间新增时段。")
+                  return
                 }
-              )
-
-            // 刻度线与整点标签
-            Canvas { ctx, size in
-              let stroke = Color.primary.opacity(0.14)
-              for hour in 0...24 {
-                let x = CGFloat(Double(hour) * pxPerHour)
-                let tickHeight: CGFloat = (hour % labelStepHours == 0) ? 10 : 5
-                ctx.fill(
-                  Path(CGRect(x: x - 0.5, y: headerHeight - tickHeight, width: 1, height: tickHeight)),
-                  with: .color(stroke)
-                )
+                onCreateAtMinute(snapped)
               }
+            )
+
+          // 刻度线与整点标签
+          Canvas { ctx, size in
+            let stroke = Color.primary.opacity(0.14)
+            for hour in 0...24 {
+              let x = CGFloat(Double(hour) * pxPerHour)
+              let tickHeight: CGFloat = (hour % labelStepHours == 0) ? 10 : 5
               ctx.fill(
-                Path(CGRect(x: 0, y: headerHeight, width: size.width, height: 1)),
+                Path(CGRect(x: x - 0.5, y: headerHeight - tickHeight, width: 1, height: tickHeight)),
                 with: .color(stroke)
               )
-              if nowMinute >= 0 && nowMinute < 24 * 60 {
-                let nx = xForMinute(nowMinute)
-                ctx.fill(
-                  Path(CGRect(x: nx - 1, y: headerHeight, width: 2, height: size.height - headerHeight)),
-                  with: .color(Color.accentColor.opacity(0.55))
-                )
-              }
             }
-            .frame(width: totalWidth, height: canvasHeight)
-            .allowsHitTesting(false)
-
-            ForEach(0..<24, id: \.self) { hour in
-              if hour % labelStepHours == 0 {
-                Text(String(format: "%02d:00", hour))
-                  .font(.system(size: 11))
-                  .monospacedDigit()
-                  .foregroundStyle(.secondary)
-                  .offset(x: CGFloat(Double(hour) * pxPerHour) + 4, y: 2)
-                  .allowsHitTesting(false)
-              }
-            }
-
-            // 时段块
-            ForEach(segments) { segment in
-              let original = TimelineRange(start: segment.start.totalMinutes, end: segment.end.totalMinutes)
-              let preview = activePreview?.segmentId == segment.id ? activePreview?.range : nil
-              let displayed = preview ?? original
-              let startX = xForMinute(displayed.start)
-              let width = blockWidth(for: displayed, startingAt: startX, segmentId: segment.id)
-              let overlap = preview != nil
-                && isOverlapping(dragId: segment.id, start: displayed.start, end: displayed.end)
-
-              TimelineSegmentBlockView(
-                segment: segment,
-                planTarget: planTarget,
-                displayStart: displayed.start,
-                displayEnd: displayed.end,
-                width: width,
-                isOverlap: overlap,
-                dragPreview: $dragPreview,
-                rangeAfterDrag: { mode, deltaX in
-                  model.rangeAfterDragging(original, mode: mode, deltaX: deltaX, stepMinutes: snapMinutes)
-                },
-                onDragEnd: { range in
-                  if range != original {
-                    onCommitDrag(segment.id, range.start, range.end)
-                  }
-                },
-                onDoubleClick: {
-                  onEditSegment(segment)
-                }
-              )
-              .offset(x: startX, y: headerHeight + 6)
-              .zIndex(preview == nil ? 1 : 10)
-            }
-            .id(planTarget)
-          }
-          .frame(width: totalWidth, height: canvasHeight, alignment: .topLeading)
-          .coordinateSpace(name: "timelineCanvas")
-        }
-        .frame(height: canvasHeight + 12)
-        .background(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(Color.primary.opacity(0.03))
-            .overlay(
-              RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+            ctx.fill(
+              Path(CGRect(x: 0, y: headerHeight, width: size.width, height: 1)),
+              with: .color(stroke)
             )
-        )
-        .accessibilityLabel("作息时间轴")
-        .onAppear {
-          if !model.hasInitialScroll, let first = segments.first {
-            model.hasInitialScroll = true
-            let targetHour = max(0, first.start.hour - 1)
-            DispatchQueue.main.async {
-              proxy.scrollTo("timeline-hour-\(targetHour)", anchor: .leading)
+            if nowMinute >= 0 && nowMinute < 24 * 60 {
+              let nx = xForMinute(nowMinute)
+              ctx.fill(
+                Path(CGRect(x: nx - 1, y: headerHeight, width: 2, height: size.height - headerHeight)),
+                with: .color(Color.accentColor.opacity(0.55))
+              )
             }
           }
+          .frame(width: totalWidth, height: canvasHeight)
+          .allowsHitTesting(false)
+
+          ForEach(0..<24, id: \.self) { hour in
+            if hour % labelStepHours == 0 {
+              Text(String(format: "%02d:00", hour))
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .offset(x: CGFloat(Double(hour) * pxPerHour) + 4, y: 2)
+                .allowsHitTesting(false)
+            }
+          }
+
+          // 时段块
+          ForEach(segments) { segment in
+            let original = TimelineRange(start: segment.start.totalMinutes, end: segment.end.totalMinutes)
+            let preview = activePreview?.segmentId == segment.id ? activePreview?.range : nil
+            let displayed = preview ?? original
+            let startX = xForMinute(displayed.start)
+            let width = blockWidth(for: displayed, startingAt: startX, segmentId: segment.id)
+            let overlap = preview != nil
+              && isOverlapping(dragId: segment.id, start: displayed.start, end: displayed.end)
+
+            TimelineSegmentBlockView(
+              segment: segment,
+              planTarget: planTarget,
+              displayStart: displayed.start,
+              displayEnd: displayed.end,
+              width: width,
+              isOverlap: overlap,
+              dragPreview: $dragPreview,
+              rangeAfterDrag: { mode, deltaX in
+                model.rangeAfterDragging(original, mode: mode, deltaX: deltaX, stepMinutes: snapMinutes)
+              },
+              onDragEnd: { range in
+                if range != original {
+                  onCommitDrag(segment.id, range.start, range.end)
+                }
+              },
+              onDoubleClick: {
+                onEditSegment(segment)
+              }
+            )
+            .offset(x: startX, y: headerHeight + 6)
+            .zIndex(preview == nil ? 1 : 10)
+          }
+          .id(planTarget)
         }
-        .onDisappear {
-          model.hasInitialScroll = false
+        .frame(width: totalWidth, height: canvasHeight, alignment: .topLeading)
+        .coordinateSpace(name: "timelineCanvas")
+        .background(alignment: .topLeading) {
+          TimelineScrollPosition(
+            model: model,
+            initialOffset: xForMinute((segments.first?.start.totalMinutes ?? 0) - 60)
+          )
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
         }
       }
+      .frame(height: canvasHeight + 12)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(Color.primary.opacity(0.03))
+          .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+          )
+      )
+      .accessibilityLabel("作息时间轴")
 
       Text(timelineStatusLine())
         .font(.system(size: 12))

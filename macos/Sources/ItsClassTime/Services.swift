@@ -420,17 +420,19 @@ final class Services: ObservableObject, @unchecked Sendable {
     if saved { notifyChanged(kind) }
   }
 
-  func updateNotifications(_ change: (inout NotificationSettings) -> Void) {
+  @discardableResult
+  func updateNotifications(_ change: (inout NotificationSettings) -> Void) -> Bool {
     lock.lock()
     var next = configStorage
     change(&next.notifications)
     guard next.notifications != configStorage.notifications else {
       lock.unlock()
-      return
+      return true
     }
     let saved = commitConfigLocked(next)
     lock.unlock()
     reportSettingsWrite(saved, kind: .all)
+    return saved
   }
 
   func setMuted(_ muted: Bool) {

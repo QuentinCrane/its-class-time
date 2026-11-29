@@ -42,9 +42,7 @@ struct VisualAlertOptions: View {
           Text(previewCaption(settings, alert: alert, hasSegment: snapshot.current != nil || snapshot.next != nil))
             .font(.callout).foregroundStyle(.secondary)
           Button("测试视觉提醒") {
-            viewModel.commitWidgetStyle()
-            viewModel.commitVisualAlertColors()
-            viewModel.visualFeedback = viewModel.onTestVisual()
+            viewModel.testVisualAlert()
           }
             .adaptiveGlassButton(prominent: true)
           if !viewModel.visualFeedback.isEmpty {

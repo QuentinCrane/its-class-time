@@ -130,7 +130,7 @@ final class SettingsViewModel: ObservableObject {
   @Published var selectedVisualAlertColor: VisualAlertSettings.ColorField = .body
   @Published private var pendingVisualAlertColors: [VisualAlertSettings.ColorField: String] = [:]
   private var visualAlertColorWorkItem: DispatchWorkItem?
-  let onTestVisual: () -> String
+  private let onTestVisual: () -> String
 
   // 模板重命名防抖
   @Published var templateNameDraft: String = ""
@@ -422,14 +422,26 @@ final class SettingsViewModel: ObservableObject {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
   }
 
-  func commitVisualAlertColors() {
+  @discardableResult
+  func commitVisualAlertColors() -> Bool {
     visualAlertColorWorkItem?.cancel()
     visualAlertColorWorkItem = nil
-    guard !pendingVisualAlertColors.isEmpty else { return }
-    Services.shared.updateNotifications { settings in
+    guard !pendingVisualAlertColors.isEmpty else { return true }
+    let saved = Services.shared.updateNotifications { settings in
       for (field, hex) in pendingVisualAlertColors { settings.visuals[field] = hex }
     }
     pendingVisualAlertColors.removeAll()
+    return saved
+  }
+
+  func testVisualAlert() {
+    let savedStyle = commitWidgetStyle()
+    let savedColors = commitVisualAlertColors()
+    guard savedStyle, savedColors else {
+      visualFeedback = "配色保存失败，请检查配置文件夹的写入权限后重新测试。"
+      return
+    }
+    visualFeedback = onTestVisual()
   }
 
   func resetVisualAlertColors() {
@@ -864,14 +876,15 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   }
 
   private func updateEndFromDuration() {
-    guard let start = parsedStart, let minutes = parsedMinutes,
-          let end = TimeOfDay.fromTotalMinutes(start.totalMinutes + minutes) else { return }
-    if endText != end.descriptionText {
-      endText = end.descriptionText
-    }
+    guard let minutes = parsedMinutes else { return }
     let clamped = min(sliderRange.upperBound, max(sliderRange.lowerBound, Double(minutes)))
     if sliderValue != clamped {
       sliderValue = clamped
+    }
+    guard let start = parsedStart,
+          let end = TimeOfDay.fromTotalMinutes(start.totalMinutes + minutes) else { return }
+    if endText != end.descriptionText {
+      endText = end.descriptionText
     }
   }
 
@@ -1051,7 +1064,7 @@ struct SettingsRootView: View {
       .toolbar {
         ToolbarItemGroup(placement: .primaryAction) {
           Button {
-            var next = pres
+            var next = services.config.presentation
             next.visible.toggle()
             services.updatePresentation(next)
           } label: {
@@ -1063,7 +1076,7 @@ struct SettingsRootView: View {
           .help(pres.visible ? "隐藏桌面悬浮组件" : "显示桌面悬浮组件")
 
           Button {
-            services.setMuted(!muted)
+            services.updateNotifications { $0.muted.toggle() }
           } label: {
             Label(
               muted ? "恢复提醒" : "暂停提醒",

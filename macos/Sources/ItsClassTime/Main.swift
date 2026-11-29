@@ -244,8 +244,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if cfg.presentation.visible {
         if !overlay.isVisible {
           overlay.showOverlay()
+        } else if presentationOnly {
+          overlay.applyPresentation()
         } else {
-          overlay.applyPresentation(animate: presentationOnly)
+          overlay.applyState()
         }
       } else if overlay.isVisible {
         overlay.hideOverlay()
