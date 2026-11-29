@@ -302,14 +302,64 @@ private struct LiveDesktopPositionPreview: View {
   let hovered: Bool
   let animatesHighlight: Bool
 
-  private var menuBarMockLabel: String {
-    Formatters.menuBarTitle(mode: presentation.menuBarDisplay, snapshot: state.snapshot, now: now)
+  var body: some View {
+    let highContrast = contrast == .increased
+    let ink = highContrast ? Color(nsColor: .textColor) : .white
+    DesktopPreviewFrame(menuBarMode: presentation.menuBarDisplay, snapshot: state.snapshot, now: now,
+                        usesFullDisplay: presentation.visible && presentation.usesFullDisplay) { size in
+      if !presentation.visible {
+        Text("已隐藏")
+          .font(.system(size: 10, weight: .medium))
+          .foregroundStyle(ink.opacity(highContrast ? 1 : 0.75))
+      } else if presentation.view == .screenEdge {
+        ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
+                                progress: state.edgeProgress, scale: 0.35, isPreview: true,
+                                animatesHighlight: animatesHighlight)
+      } else {
+        positionedOverlay(in: size)
+      }
+    }
   }
+
+  private func positionedOverlay(in size: CGSize) -> some View {
+    let side = presentation.edge.isSide
+    let collapsed = presentation.autoHideAtEdge && !hovered
+    let inset: CGFloat = (presentation.flushWithEdge || collapsed) ? 1 : 5
+    let scale = min(size.width / 1_440, size.height / 900)
+    let preview = ScaledWidgetPreview(
+      presentation: presentation, segments: segments, now: now, collapsed: collapsed,
+      available: CGSize(width: max(1, size.width - inset * 2), height: max(1, size.height - inset * 2))
+    )
+    let target = CGSize(width: preview.designSize.width * scale, height: preview.designSize.height * scale)
+    let widget = ScaledWidgetPreview(presentation: presentation, segments: segments, now: now,
+                                     collapsed: collapsed, available: target)
+    let half = CGSize(width: widget.renderedSize.width / 2, height: widget.renderedSize.height / 2)
+    let x: CGFloat
+    let y: CGFloat
+    if side {
+      x = presentation.edge == .left ? inset + half.width : size.width - inset - half.width
+      y = min(max(size.height / 2 - CGFloat(presentation.offsetY) * scale, half.height), size.height - half.height)
+    } else {
+      x = min(max(size.width / 2 + CGFloat(presentation.offsetX) * scale, half.width), size.width - half.width)
+      y = presentation.edge == .top ? inset + half.height : size.height - inset - half.height
+    }
+    return widget.position(x: x, y: y)
+  }
+}
+
+struct DesktopPreviewFrame<Content: View>: View {
+  @Environment(\.colorSchemeContrast) private var contrast
+  let menuBarMode: PresentationSettings.MenuBarDisplayMode
+  let snapshot: Snapshot
+  let now: WallClock
+  let usesFullDisplay: Bool
+  @ViewBuilder let content: (CGSize) -> Content
 
   var body: some View {
     let highContrast = contrast == .increased
     let surface = Color(nsColor: .windowBackgroundColor)
     let ink = highContrast ? Color(nsColor: .textColor) : .white
+    let menuBarMockLabel = Formatters.menuBarTitle(mode: menuBarMode, snapshot: snapshot, now: now)
     ZStack {
       RoundedRectangle(cornerRadius: 10, style: .continuous)
         .fill(
@@ -332,7 +382,7 @@ private struct LiveDesktopPositionPreview: View {
             ZStack {
               Circle().stroke(ink.opacity(highContrast ? 0.55 : 0.35), lineWidth: 1.0)
               Circle()
-                .trim(from: 0, to: CGFloat(state.snapshot.current != nil ? max(0.08, state.snapshot.progress) : 0.6))
+                .trim(from: 0, to: CGFloat(snapshot.current != nil ? max(0.08, snapshot.progress) : 0.6))
                 .stroke(ink, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             }
@@ -371,19 +421,7 @@ private struct LiveDesktopPositionPreview: View {
               )
             }
 
-            if !presentation.visible {
-              Text("已隐藏")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(ink.opacity(highContrast ? 1 : 0.75))
-            } else if !presentation.usesFullDisplay {
-              if presentation.view == .screenEdge {
-                ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
-                                        progress: state.edgeProgress, scale: 0.35, isPreview: true,
-                                        animatesHighlight: animatesHighlight)
-              } else {
-                positionedOverlay(in: geo.size)
-              }
-            }
+            if !usesFullDisplay { content(geo.size) }
           }
         }
 
@@ -406,45 +444,10 @@ private struct LiveDesktopPositionPreview: View {
         }
       }
       .overlay {
-        if presentation.visible && presentation.usesFullDisplay {
-          GeometryReader { geometry in
-            if presentation.view == .screenEdge {
-              ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
-                                      progress: state.edgeProgress, scale: 0.35, isPreview: true,
-                                      animatesHighlight: animatesHighlight)
-            } else {
-              positionedOverlay(in: geometry.size)
-            }
-          }
-        }
+        if usesFullDisplay { GeometryReader { content($0.size) } }
       }
       .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
       .padding(4)
     }
-  }
-
-  private func positionedOverlay(in size: CGSize) -> some View {
-    let side = presentation.edge.isSide
-    let collapsed = presentation.autoHideAtEdge && !hovered
-    let inset: CGFloat = (presentation.flushWithEdge || collapsed) ? 1 : 5
-    let scale = min(size.width / 1_440, size.height / 900)
-    let preview = ScaledWidgetPreview(
-      presentation: presentation, segments: segments, now: now, collapsed: collapsed,
-      available: CGSize(width: max(1, size.width - inset * 2), height: max(1, size.height - inset * 2))
-    )
-    let target = CGSize(width: preview.designSize.width * scale, height: preview.designSize.height * scale)
-    let widget = ScaledWidgetPreview(presentation: presentation, segments: segments, now: now,
-                                     collapsed: collapsed, available: target)
-    let half = CGSize(width: widget.renderedSize.width / 2, height: widget.renderedSize.height / 2)
-    let x: CGFloat
-    let y: CGFloat
-    if side {
-      x = presentation.edge == .left ? inset + half.width : size.width - inset - half.width
-      y = min(max(size.height / 2 - CGFloat(presentation.offsetY) * scale, half.height), size.height - half.height)
-    } else {
-      x = min(max(size.width / 2 + CGFloat(presentation.offsetX) * scale, half.width), size.width - half.width)
-      y = presentation.edge == .top ? inset + half.height : size.height - inset - half.height
-    }
-    return widget.position(x: x, y: y)
   }
 }

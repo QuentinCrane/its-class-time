@@ -16,8 +16,6 @@ struct VisualAlertOptions: View {
     let stageColor = WidgetPalette.configuredColor(
       alert.accentKind, colors: config.presentation.style.colors, highContrast: false
     )
-    let flashColor = contrast == .increased
-      ? Color.primary : WidgetPalette.color(fromHex: settings[.flash]) ?? stageColor
     VStack(alignment: .leading, spacing: 12) {
       if !services.settingsWriteError.isEmpty {
         Text(services.settingsWriteError).foregroundStyle(.orange)
@@ -36,24 +34,11 @@ struct VisualAlertOptions: View {
       SettingsCard {
         VStack(alignment: .leading, spacing: 12) {
           Text("预览与测试").font(.headline)
-          if settings.hasEnabledEffect {
-            ZStack {
-              RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.065))
-              if settings.screenEdgeFlash {
-                EdgeAccentView(color: flashColor, maximumDepth: 12)
-                  .clipShape(RoundedRectangle(cornerRadius: 10))
-              }
-              if settings.dropClockAlert {
-                let size = VisualClockCard.nominalSize(for: settings.style)
-                let factor = (settings.style.isDial ? 0.53 : 0.65) * CGFloat(settings.scalePercent) / 100
-                VisualClockCard(alert: alert, settings: settings, stageColor: stageColor)
-                  .frame(width: size.width * factor, height: size.height * factor)
-                  .padding(7)
-                  .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: settings.position.alignment)
-              }
-            }
-            .frame(height: settings.dropClockAlert ? 220 : 164)
-          }
+          VisualAlertDesktopPreview(presentation: config.presentation, snapshot: snapshot, now: now,
+                                    alert: alert, settings: settings, stageColor: stageColor)
+            .frame(maxWidth: 510)
+            .frame(height: 220)
+            .frame(maxWidth: .infinity)
           Text(previewCaption(settings, alert: alert, hasSegment: snapshot.current != nil || snapshot.next != nil))
             .font(.callout).foregroundStyle(.secondary)
           Button("测试视觉提醒") {
@@ -352,16 +337,6 @@ private extension VisualAlertSettings.Skin {
     case .cyberNeon: return "霓虹赛博"
     case .retroMatrix: return "复古荧光"
     case .oceanBlue: return "海洋蔚蓝"
-    }
-  }
-}
-
-private extension VisualAlertSettings.Position {
-  var alignment: Alignment {
-    switch self {
-    case .topCenter: return .top
-    case .topRight: return .topTrailing
-    case .topLeft: return .topLeading
     }
   }
 }
