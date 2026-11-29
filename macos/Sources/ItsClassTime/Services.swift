@@ -58,7 +58,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   static func resolveDataDirectory() -> URL {
     let env = ProcessInfo.processInfo.environment
     if let custom = env["CLASSTIME_DATA_DIR"], !custom.isEmpty {
-      return URL(fileURLWithPath: custom, isDirectory: true)
+      return URL(fileURLWithPath: custom, isDirectory: true).resolvingSymlinksInPath()
     } else if let appSupport = FileManager.default.urls(
       for: .applicationSupportDirectory,
       in: .userDomainMask
@@ -528,9 +528,10 @@ final class Services: ObservableObject, @unchecked Sendable {
 
   func save() {
     lock.lock()
+    defer { lock.unlock() }
+    guard isInitialized else { return }
     persistConfigLocked()
     persistRuntimeLocked()
-    lock.unlock()
   }
 
   // —— 通知去重 ——
@@ -604,6 +605,7 @@ final class Services: ObservableObject, @unchecked Sendable {
         withIntermediateDirectories: true
       )
       guard let data = content.data(using: .utf8) else { return false }
+      if (try? Data(contentsOf: url)) == data { return true }
       try data.write(to: url, options: [.atomic])
       return true
     } catch {

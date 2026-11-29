@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var monitor: BoundaryMonitor?
   private let visualAlerts = VisualAlertController()
   private var observerToken: UUID?
+  private var systemObservers: [(NotificationCenter, NSObjectProtocol)] = []
   private var lockFileDescriptor: Int32 = -1
   private var isExiting = false
 
@@ -25,8 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       atPath: dataDir.appendingPathComponent("config.json").path
     )
 
-    try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-    if !acquireSingleInstanceLock(dataDirectory: dataDir) {
+    let instance = acquireSingleInstanceLock(dataDirectory: dataDir)
+    if instance == .alreadyRunning {
       DistributedNotificationCenter.default().postNotificationName(
         activateExistingNotificationName,
         object: dataDir.path,
@@ -37,12 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       return
     }
 
-    guard services.initialize() else {
+    guard instance == .acquired, services.initialize() else {
       let message =
         "无法安全读取、备份或写入配置，应用已停止启动。\n"
         + "原有配置或已创建的备份已保留。\n"
         + "请检查该文件及其文件夹的访问权限，然后重试。\n\n"
-        + services.configPath.path
+        + dataDir.appendingPathComponent("config.json").path
       if ProcessInfo.processInfo.environment["CLASSTIME_HEADLESS_SMOKE"] == nil {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -164,18 +165,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
-  private func acquireSingleInstanceLock(dataDirectory: URL) -> Bool {
+  private enum InstanceLock {
+    case acquired, alreadyRunning, unavailable
+  }
+
+  private func acquireSingleInstanceLock(dataDirectory: URL) -> InstanceLock {
+    do {
+      try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+    } catch {
+      return .unavailable
+    }
     let lockPath = dataDirectory.appendingPathComponent("instance.lock").path
-    let fd = Darwin.open(lockPath, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-    guard fd >= 0 else { return true }
+    let fd = Darwin.open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else { return .unavailable }
     if lockf(fd, F_TLOCK, 0) != 0 {
+      let failure = errno
       Darwin.close(fd)
-      return false
+      return failure == EAGAIN || failure == EACCES ? .alreadyRunning : .unavailable
     }
     lockFileDescriptor = fd
 
     let targetPath = dataDirectory.path
-    DistributedNotificationCenter.default().addObserver(
+    let center = DistributedNotificationCenter.default()
+    let token = center.addObserver(
       forName: activateExistingNotificationName,
       object: targetPath,
       queue: .main
@@ -184,7 +196,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self?.showSettings()
       }
     }
-    return true
+    systemObservers.append((center, token))
+    return .acquired
   }
 
   // MARK: - 睡眠唤醒、系统时钟与时区变化监听（重锚当下，不补发旧事件）
@@ -192,12 +205,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func registerSystemObservers() {
     guard let monitor else { return }
     let wsCenter = NSWorkspace.shared.notificationCenter
-    wsCenter.addObserver(
+    let sleepObserver = wsCenter.addObserver(
       forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
     ) { [weak monitor] _ in
       monitor?.setSleeping(true)
     }
-    wsCenter.addObserver(
+    systemObservers.append((wsCenter, sleepObserver))
+    let wakeObserver = wsCenter.addObserver(
       forName: NSWorkspace.didWakeNotification,
       object: nil,
       queue: nil
@@ -205,16 +219,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       monitor?.setSleeping(false)
       Services.shared.refresh()
     }
+    systemObservers.append((wsCenter, wakeObserver))
 
     let nc = NotificationCenter.default
     for name in [
       Notification.Name.NSSystemClockDidChange,
       Notification.Name.NSSystemTimeZoneDidChange,
     ] {
-      nc.addObserver(forName: name, object: nil, queue: nil) { [weak monitor] _ in
+      let observer = nc.addObserver(forName: name, object: nil, queue: nil) { [weak monitor] _ in
         monitor?.requestRefresh()
         Services.shared.refresh()
       }
+      systemObservers.append((nc, observer))
     }
   }
 
@@ -240,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func showSettings() {
+    guard !isExiting, lockFileDescriptor >= 0 else { return }
     if settingsWindow == nil {
       settingsWindow = SettingsWindowController(
         onRequestQuit: { [weak self] in self?.exitApplication() },
@@ -300,6 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       Services.shared.removeObserver(token)
       observerToken = nil
     }
+    for (center, token) in systemObservers { center.removeObserver(token) }
+    systemObservers.removeAll()
     monitor?.stop()
     monitor = nil
     visualAlerts.stop()
