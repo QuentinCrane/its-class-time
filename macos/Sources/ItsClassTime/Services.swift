@@ -74,6 +74,13 @@ final class Services: ObservableObject, @unchecked Sendable {
     case snapshot
   }
 
+  struct LaunchAtLoginState: Equatable {
+    var isRegistered = false
+    var requiresApproval = false
+    var actionError: String?
+    var configSaved = true
+  }
+
   private let lock = NSLock()
   private var configStorage = AppConfig()
   private var runtimeStorage = RuntimeState()
@@ -84,10 +91,10 @@ final class Services: ObservableObject, @unchecked Sendable {
   private var isInitialized = false
   private var dataDirURL: URL = FileManager.default.temporaryDirectory
   private var changeListeners: [UUID: (ChangeKind) -> Void] = [:]
+  @MainActor private var launchAtLoginFailure: (requested: Bool, message: String)?
 
   @Published private(set) var uiRevision: Int = 0
-  @Published private(set) var launchAtLoginError: String = ""
-  @Published private(set) var launchAtLoginRequiresApproval: Bool = false
+  @MainActor @Published private(set) var launchAtLoginState = LaunchAtLoginState()
   @Published private(set) var settingsWriteError = ""
 
   private init() {}
@@ -111,6 +118,7 @@ final class Services: ObservableObject, @unchecked Sendable {
 
   /// 无法安全读取、备份或写入配置时返回 false，绝不覆写原文件或已有备份。
   @discardableResult
+  @MainActor
   func initialize() -> Bool {
     lock.lock()
     if isInitialized {
@@ -409,73 +417,75 @@ final class Services: ObservableObject, @unchecked Sendable {
     updateNotifications { $0.muted = muted }
   }
 
+  @MainActor
   func refreshLaunchAtLoginStatus() {
     guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-    let status = SMAppService.mainApp.status
-    let systemEnabled = (status == .enabled || status == .requiresApproval)
-    let needsApproval = (status == .requiresApproval)
-
-    lock.lock()
-    if configStorage.launchAtLogin != systemEnabled {
-      configStorage.launchAtLogin = systemEnabled
-      _ = persistConfigLocked()
-    }
-    lock.unlock()
-
-    DispatchQueue.main.async {
-      self.launchAtLoginRequiresApproval = needsApproval
-      if needsApproval {
-        self.launchAtLoginError = "需要在「系统设置 → 通用 → 登录项与扩展」中批准 It's Class Time!。"
-      } else if self.launchAtLoginError.contains("批准") {
-        self.launchAtLoginError = ""
-      }
-      self.uiRevision &+= 1
-    }
+    synchronizeLaunchAtLogin(SMAppService.mainApp.status)
   }
 
   func openSystemLoginItemsSettings() {
     SMAppService.openSystemSettingsLoginItems()
   }
 
+  @MainActor
   func setLaunchAtLogin(_ enabled: Bool) {
-    var statusMessage = ""
-    var applied = enabled
-    var needsApproval = false
+    guard Bundle.main.bundleURL.pathExtension == "app" else {
+      launchAtLoginFailure = enabled
+        ? (true, "当前以命令行模式运行，请安装 .app 后使用登录启动。")
+        : nil
+      synchronizeLaunchAtLogin(.notRegistered, userRequested: true)
+      return
+    }
 
-    if Bundle.main.bundleURL.pathExtension == "app" {
+    let service = SMAppService.mainApp
+    var status = service.status
+    var errorDetail: String?
+    if status.hasLoginRegistration != enabled {
       do {
         if enabled {
-          try SMAppService.mainApp.register()
+          try service.register()
         } else {
-          try SMAppService.mainApp.unregister()
-        }
-        let status = SMAppService.mainApp.status
-        applied = (status == .enabled || status == .requiresApproval)
-        needsApproval = (status == .requiresApproval)
-        if needsApproval {
-          statusMessage = "已请求登录启动，请在「系统设置 → 通用 → 登录项与扩展」中批准。"
+          try service.unregister()
         }
       } catch {
-        let status = SMAppService.mainApp.status
-        applied = (status == .enabled || status == .requiresApproval)
-        needsApproval = (status == .requiresApproval)
-        statusMessage = "系统登录项更新提示：\(error.localizedDescription)"
+        errorDetail = error.localizedDescription
       }
-    } else if enabled {
-      applied = false
-      statusMessage = "当前以命令行模式运行，打包为 .app 并移入应用程序目录后登录启动生效。"
+      status = service.status
+    }
+
+    if status.hasLoginRegistration == enabled {
+      launchAtLoginFailure = nil
+    } else {
+      let message = errorDetail.map { "无法更改登录启动项：\($0)" }
+        ?? "无法更改登录启动项，请检查 macOS 的登录项设置。"
+      launchAtLoginFailure = (enabled, message)
+    }
+    synchronizeLaunchAtLogin(status, userRequested: true)
+  }
+
+  @MainActor
+  private func synchronizeLaunchAtLogin(_ status: SMAppService.Status, userRequested: Bool = false) {
+    let registered = status.hasLoginRegistration
+    if launchAtLoginFailure?.requested == registered {
+      launchAtLoginFailure = nil
     }
 
     lock.lock()
-    configStorage.launchAtLogin = applied
-    _ = persistConfigLocked()
+    var next = configStorage
+    next.launchAtLogin = registered
+    let saved = commitConfigLocked(next)
     lock.unlock()
 
-    DispatchQueue.main.async {
-      self.launchAtLoginRequiresApproval = needsApproval
-      self.launchAtLoginError = statusMessage
+    let state = LaunchAtLoginState(
+      isRegistered: registered,
+      requiresApproval: status == .requiresApproval,
+      actionError: launchAtLoginFailure?.message,
+      configSaved: saved
+    )
+    // Reapply the native switch's value even when a repeated action fails the same way.
+    if userRequested || launchAtLoginState != state {
+      launchAtLoginState = state
     }
-    notifyChanged(.all)
   }
 
   @discardableResult
@@ -831,6 +841,10 @@ final class Services: ObservableObject, @unchecked Sendable {
       }
     }
   }
+}
+
+private extension SMAppService.Status {
+  var hasLoginRegistration: Bool { self == .enabled || self == .requiresApproval }
 }
 
 // —— 中文界面格式化工具 ——

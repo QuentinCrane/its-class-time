@@ -2338,9 +2338,6 @@ private struct GeneralSettingsPage: View {
   let onQuit: () -> Void
 
   var body: some View {
-    let _ = services.uiRevision
-    let cfg = services.config
-
     VStack(alignment: .leading, spacing: 14) {
       VStack(alignment: .leading, spacing: 4) {
         Text("常规")
@@ -2352,12 +2349,12 @@ private struct GeneralSettingsPage: View {
 
       ViewThatFits(in: .horizontal) {
         HStack(alignment: .top, spacing: 12) {
-          leftColumn(cfg: cfg)
+          leftColumn
           aboutCard
             .frame(width: 270)
         }
         VStack(alignment: .leading, spacing: 12) {
-          leftColumn(cfg: cfg)
+          leftColumn
           aboutCard
         }
       }
@@ -2370,13 +2367,15 @@ private struct GeneralSettingsPage: View {
         .adaptiveGlassButton(prominent: false)
       }
     }
-    .onAppear {
+    .task {
       services.refreshLaunchAtLoginStatus()
     }
   }
 
   @ViewBuilder
-  private func leftColumn(cfg: AppConfig) -> some View {
+  private var leftColumn: some View {
+    let startup = services.launchAtLoginState
+
     VStack(alignment: .leading, spacing: 12) {
       SettingsCard {
         VStack(alignment: .leading, spacing: 10) {
@@ -2386,25 +2385,33 @@ private struct GeneralSettingsPage: View {
           AlignedToggleRow(
             title: "登录时自动启动",
             isOn: Binding(
-              get: { cfg.launchAtLogin },
+              get: { services.launchAtLoginState.isRegistered },
               set: { val in
                 services.setLaunchAtLogin(val)
               }
             )
           )
 
-          if !services.launchAtLoginError.isEmpty {
-            HStack(spacing: 8) {
-              Text(services.launchAtLoginError)
-                .font(.system(size: 12))
-                .foregroundStyle(.orange)
-              if services.launchAtLoginRequiresApproval {
-                Button("打开登录项设置") {
-                  services.openSystemLoginItemsSettings()
-                }
-                .controlSize(.small)
-              }
+          if startup.requiresApproval {
+            Text("登录项已登记，需要在 macOS 系统设置中批准后才能自动启动。")
+              .font(.system(size: 12))
+              .foregroundStyle(.orange)
+            Button("打开登录项设置") {
+              services.openSystemLoginItemsSettings()
             }
+            .controlSize(.small)
+          }
+
+          if let error = startup.actionError {
+            Text(error)
+              .font(.system(size: 12))
+              .foregroundStyle(.orange)
+          }
+
+          if !startup.configSaved {
+            Text("无法保存登录启动状态，请检查配置文件夹的写入权限。")
+              .font(.system(size: 12))
+              .foregroundStyle(.orange)
           }
 
           Text("关闭设置窗口时应用继续后台运行，提醒照常；菜单栏图标可重新打开设置或退出程序。")
