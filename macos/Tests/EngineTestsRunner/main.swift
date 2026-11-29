@@ -718,9 +718,18 @@ func testWidgetAppearance(_ schedule: Schedule) {
   reset.resetShape(.ring)
   check(reset.ringStyle == .classic && reset.ringDiameterDip == 156 && reset.barLengthDip == 740
         && reset.colors == applied.style.colors, "恢复一种形态的尺寸不清除其他样式和颜色")
+  let pastedOutfitName = String(repeating: "色", count: 48)
   check(WidgetOutfit.cleanedName("  摆件  ") == "摆件" && WidgetOutfit.cleanedName("换\n行") == nil
-        && WidgetOutfit.cleanedName(String(repeating: "色", count: 37)) == nil,
-        "个人套装名称为空、换行或超长时拒绝保存")
+        && WidgetOutfit.cleanedName(" \t ") == nil
+        && WidgetOutfit.cleanedName(pastedOutfitName) == pastedOutfitName
+        && WidgetOutfit.cleanedName(pastedOutfitName + "a") == nil,
+        "个人套装名称按 Windows 配置的 144 字节上限校验")
+  var configWithPastedOutfit = config
+  configWithPastedOutfit.widgetOutfits.append(
+    WidgetOutfit(name: pastedOutfitName, view: .bar, style: config.presentation.style)
+  )
+  check(parseConfig(serializeConfig(configWithPastedOutfit)) == configWithPastedOutfit,
+        "粘贴名称超过键入长度时仍能回读个人套装")
 
   let original = try! JSONSerialization.jsonObject(with: Data(serializeConfig(config).utf8)) as! [String: Any]
   var legacy = original

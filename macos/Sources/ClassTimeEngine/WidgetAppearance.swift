@@ -94,6 +94,8 @@ public struct WidgetStyle: Equatable, Sendable {
 public struct WidgetOutfit: Equatable, Sendable, Identifiable {
   public static let maxSaved = 32
   public static let maxNameLength = 36
+  // The Windows configuration reader accepts longer pasted names within this UTF-8 limit.
+  public static let maxStoredNameBytes = 4 * maxNameLength
 
   public var id: String { name }
   public var name: String
@@ -108,7 +110,7 @@ public struct WidgetOutfit: Equatable, Sendable, Identifiable {
 
   public static func cleanedName(_ name: String) -> String? {
     let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !cleaned.isEmpty, cleaned.unicodeScalars.count <= maxNameLength,
+    guard !cleaned.isEmpty, cleaned.utf8.count <= maxStoredNameBytes,
           cleaned.rangeOfCharacter(from: .newlines.union(.controlCharacters)) == nil else {
       return nil
     }

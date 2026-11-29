@@ -1,21 +1,26 @@
 import AppKit
 import SwiftUI
 
-struct TemplateNameField: NSViewRepresentable {
+struct NameTextField: NSViewRepresentable {
   @Binding var text: String
+  let placeholder: String
+  let accessibilityLabel: String
+  let maximumTypedLength: Int
   let onSubmit: () -> Void
 
   func makeNSView(context: Context) -> NSTextField {
     let field = NSTextField()
-    field.cell = TemplateNameCell(textCell: text)
+    let cell = NameTextFieldCell(textCell: text)
+    cell.editor.maximumTypedLength = maximumTypedLength
+    field.cell = cell
     field.isBezeled = true
     field.bezelStyle = .roundedBezel
     field.isEditable = true
     field.isSelectable = true
     field.usesSingleLineMode = true
     field.cell?.isScrollable = true
-    field.placeholderString = "新模板"
-    field.setAccessibilityLabel("新模板名称")
+    field.placeholderString = placeholder
+    field.setAccessibilityLabel(accessibilityLabel)
     field.delegate = context.coordinator
     return field
   }
@@ -31,9 +36,9 @@ struct TemplateNameField: NSViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator(field: self) }
 
   final class Coordinator: NSObject, NSTextFieldDelegate {
-    var field: TemplateNameField
+    var field: NameTextField
 
-    init(field: TemplateNameField) { self.field = field }
+    init(field: NameTextField) { self.field = field }
 
     func controlTextDidChange(_ notification: Notification) {
       guard let input = notification.object as? NSTextField else { return }
@@ -49,9 +54,9 @@ struct TemplateNameField: NSViewRepresentable {
   }
 }
 
-private final class TemplateNameCell: NSTextFieldCell {
-  private lazy var editor: NSTextView = {
-    let editor = TemplateNameEditor(frame: .zero)
+private final class NameTextFieldCell: NSTextFieldCell {
+  let editor: NameTextFieldEditor = {
+    let editor = NameTextFieldEditor(frame: .zero)
     editor.isFieldEditor = true
     return editor
   }()
@@ -59,8 +64,8 @@ private final class TemplateNameCell: NSTextFieldCell {
   override func fieldEditor(for controlView: NSView) -> NSTextView? { editor }
 }
 
-private final class TemplateNameEditor: NSTextView {
-  private static let maximumTypedLength = 80
+private final class NameTextFieldEditor: NSTextView {
+  var maximumTypedLength = Int.max
   private var textReplacedByComposition = ""
   private var isReadingSelection = false
 
@@ -68,7 +73,7 @@ private final class TemplateNameEditor: NSTextView {
     let range = resolvedRange(replacementRange)
     let insertion = (input as? NSAttributedString)?.string ?? (input as? String) ?? ""
     let length = string.utf16.count - range.length + insertion.utf16.count
-    if !isReadingSelection, !insertion.isEmpty, length > Self.maximumTypedLength {
+    if !isReadingSelection, !insertion.isEmpty, length > maximumTypedLength {
       if hasMarkedText(), range == markedRange() {
         super.insertText(textReplacedByComposition, replacementRange: range)
       }
@@ -85,7 +90,7 @@ private final class TemplateNameEditor: NSTextView {
   }
 
   override func unmarkText() {
-    if !isReadingSelection, hasMarkedText(), string.utf16.count > Self.maximumTypedLength {
+    if !isReadingSelection, hasMarkedText(), string.utf16.count > maximumTypedLength {
       super.insertText(textReplacedByComposition, replacementRange: markedRange())
     } else {
       super.unmarkText()

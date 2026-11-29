@@ -328,7 +328,7 @@ final class SettingsViewModel: ObservableObject {
   func saveOutfit(_ draft: OutfitNameDraft) {
     guard outfitNameDraft === draft else { return }
     guard let name = WidgetOutfit.cleanedName(draft.name) else {
-      draft.error = "输入 1–36 个字符作为套装名称。"
+      draft.error = "请输入单行套装名称，最多 \(WidgetOutfit.maxStoredNameBytes) 个 UTF-8 字节。"
       return
     }
     let services = Services.shared
@@ -1630,7 +1630,8 @@ private struct AddTemplateSheet: View {
       VStack(alignment: .leading, spacing: 5) {
         Text("模板名称")
           .font(.system(size: 12.5, weight: .medium))
-        TemplateNameField(text: $model.name, onSubmit: model.submit)
+        NameTextField(text: $model.name, placeholder: "新模板", accessibilityLabel: "新模板名称",
+                      maximumTypedLength: 80, onSubmit: model.submit)
       }
 
       VStack(alignment: .leading, spacing: 6) {

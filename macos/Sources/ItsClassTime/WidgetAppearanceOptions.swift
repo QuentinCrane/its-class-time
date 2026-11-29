@@ -409,7 +409,8 @@ private struct OutfitNameSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(draft.originalName == nil ? "保存当前套装" : "重命名套装").font(.headline)
-      TextField("套装名称", text: $draft.name).textFieldStyle(.roundedBorder)
+      NameTextField(text: $draft.name, placeholder: "套装名称", accessibilityLabel: "套装名称",
+                    maximumTypedLength: WidgetOutfit.maxNameLength, onSubmit: onSave)
       if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.red).font(.callout) }
       HStack {
         Spacer()
