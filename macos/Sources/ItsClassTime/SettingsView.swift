@@ -8,10 +8,12 @@ enum SettingsSection: String, CaseIterable, Identifiable {
   case timetable
   case templates
   case display
+  case appearance
   case notifications
   case general
 
   var id: String { rawValue }
+  var hasDisplayPreview: Bool { self == .display || self == .appearance }
 
   var title: String {
     switch self {
@@ -20,6 +22,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .timetable: return "课表预览"
     case .templates: return "模板管理"
     case .display: return "显示与位置"
+    case .appearance: return "组件外观"
     case .notifications: return "通知"
     case .general: return "常规"
     }
@@ -32,6 +35,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .timetable: return "calendar"
     case .templates: return "folder"
     case .display: return "menubar.dock.rectangle"
+    case .appearance: return "paintpalette"
     case .notifications: return "bell.badge"
     case .general: return "gearshape"
     }
@@ -102,13 +106,14 @@ final class SettingsViewModel: ObservableObject {
   // 显示页防抖与实时预览状态
   @Published var displays: [DisplayChoice] = []
   @Published var previewNow: WallClock = nowClock()
-  @Published var pendingBarLength: Int? = nil
-  @Published var pendingScreenEdgeThickness: Int? = nil
-  @Published var pendingBarBackground: String? = nil
-
-  private var barLengthWorkItem: DispatchWorkItem?
-  private var thicknessWorkItem: DispatchWorkItem?
-  private var barBgWorkItem: DispatchWorkItem?
+  @Published var previewExample = false {
+    didSet { syncPreviewTimer() }
+  }
+  @Published private var pendingWidgetStyle: WidgetStyle?
+  @Published var selectedOutfitName = ""
+  @Published var outfitNameDraft: OutfitNameDraft?
+  @Published var confirmRemoveOutfit = false
+  private var widgetStyleWorkItem: DispatchWorkItem?
   private var isWindowVisible: Bool = false
   private var previewTimer: Timer?
 
@@ -144,22 +149,21 @@ final class SettingsViewModel: ObservableObject {
 
   var effectivePreviewPresentation: PresentationSettings {
     var pres = Services.shared.config.presentation
-    if let len = pendingBarLength { pres.barLengthDip = len }
-    if let t = pendingScreenEdgeThickness { pres.screenEdgeThickness = t }
-    if let bg = pendingBarBackground { pres.barBackground = bg }
+    if let pendingWidgetStyle { pres.style = pendingWidgetStyle }
     return pres
   }
 
   // —— 预览定时刷新（仅在窗口可见且位于「显示与位置」页时启用，不参与提醒调度） ——
 
   private func syncPreviewTimer() {
-    let shouldRun = isWindowVisible && (selectedSection == .display)
+    let shouldRun = isWindowVisible && selectedSection?.hasDisplayPreview == true && !previewExample
     if shouldRun {
       previewNow = nowClock()
       if previewTimer == nil {
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
           Task { @MainActor in
-            guard let self, self.isWindowVisible, self.selectedSection == .display else {
+            guard let self, self.isWindowVisible, self.selectedSection?.hasDisplayPreview == true,
+                  !self.previewExample else {
               self?.stopPreviewTimer()
               return
             }
@@ -216,101 +220,87 @@ final class SettingsViewModel: ObservableObject {
     }
   }
 
-  // —— 长条长度 / 边框粗细 / 背景色防抖 ——
-
-  func previewBarLength(_ value: Int) {
-    pendingBarLength = value
-    barLengthWorkItem?.cancel()
-    let item = DispatchWorkItem { [weak self] in
-      self?.commitBarLength()
+  func editWidgetStyle(debounce: Bool = false, _ edit: (inout WidgetStyle) -> Void) {
+    var style = effectivePreviewPresentation.style
+    edit(&style)
+    pendingWidgetStyle = style
+    widgetStyleWorkItem?.cancel()
+    if debounce {
+      let work = DispatchWorkItem { [weak self] in self?.commitWidgetStyle() }
+      widgetStyleWorkItem = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    } else {
+      commitWidgetStyle()
     }
-    barLengthWorkItem = item
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: item)
   }
 
-  func commitBarLength() {
-    barLengthWorkItem?.cancel()
-    barLengthWorkItem = nil
-    guard let value = pendingBarLength else { return }
-    pendingBarLength = nil
-    var pres = Services.shared.config.presentation
-    guard pres.barLengthDip != value else { return }
-    pres.barLengthDip = value
-    Services.shared.updatePresentation(pres)
+  func commitWidgetStyle() {
+    widgetStyleWorkItem?.cancel()
+    widgetStyleWorkItem = nil
+    guard let style = pendingWidgetStyle else { return }
+    var presentation = Services.shared.config.presentation
+    presentation.style = style
+    Services.shared.updatePresentation(presentation)
+    pendingWidgetStyle = nil
   }
 
-  func resetBarLength() {
-    barLengthWorkItem?.cancel()
-    barLengthWorkItem = nil
-    pendingBarLength = nil
-    var pres = Services.shared.config.presentation
-    pres.barLengthDip = PresentationSettings.defaultBarLength
-    Services.shared.updatePresentation(pres)
+  func selectWidgetView(_ view: PresentationSettings.ViewMode) {
+    commitWidgetStyle()
+    var presentation = Services.shared.config.presentation
+    presentation.view = view
+    Services.shared.updatePresentation(presentation)
   }
 
-  func previewScreenEdgeThickness(_ value: Int) {
-    pendingScreenEdgeThickness = value
-    thicknessWorkItem?.cancel()
-    let item = DispatchWorkItem { [weak self] in
-      self?.commitScreenEdgeThickness()
+  func applyOutfit(_ outfit: WidgetOutfit) {
+    widgetStyleWorkItem?.cancel()
+    widgetStyleWorkItem = nil
+    pendingWidgetStyle = nil
+    let presentation = outfit.applying(to: Services.shared.config.presentation)
+    Services.shared.updatePresentation(presentation)
+  }
+
+  func saveOutfit(_ draft: OutfitNameDraft) {
+    guard let name = WidgetOutfit.cleanedName(draft.name) else {
+      draft.error = "输入 1–36 个字符作为套装名称。"
+      return
     }
-    thicknessWorkItem = item
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: item)
-  }
-
-  func commitScreenEdgeThickness() {
-    thicknessWorkItem?.cancel()
-    thicknessWorkItem = nil
-    guard let value = pendingScreenEdgeThickness else { return }
-    pendingScreenEdgeThickness = nil
-    var pres = Services.shared.config.presentation
-    guard pres.screenEdgeThickness != value else { return }
-    pres.screenEdgeThickness = value
-    Services.shared.updatePresentation(pres)
-  }
-
-  func previewBarBackground(_ hex: String) {
-    pendingBarBackground = hex
-    barBgWorkItem?.cancel()
-    let item = DispatchWorkItem { [weak self] in
-      self?.commitBarBackground()
+    let services = Services.shared
+    var outfits = services.config.widgetOutfits
+    guard !outfits.contains(where: { $0.name == name && $0.name != draft.originalName }) else {
+      draft.error = "已存在同名套装。"
+      return
     }
-    barBgWorkItem = item
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: item)
-  }
-
-  func commitBarBackground() {
-    barBgWorkItem?.cancel()
-    barBgWorkItem = nil
-    guard let hex = pendingBarBackground else { return }
-    pendingBarBackground = nil
-    var pres = Services.shared.config.presentation
-    guard pres.barBackground != hex else { return }
-    pres.barBackground = hex
-    Services.shared.updatePresentation(pres)
-  }
-
-  func setCustomBarBackgroundEnabled(_ enabled: Bool) {
-    barBgWorkItem?.cancel()
-    barBgWorkItem = nil
-    pendingBarBackground = nil
-    var pres = Services.shared.config.presentation
-    if enabled {
-      if pres.barBackground.isEmpty {
-        pres.barBackground = WidgetPalette.systemBackgroundHex()
-        Services.shared.updatePresentation(pres)
+    if let original = draft.originalName {
+      guard let index = outfits.firstIndex(where: { $0.name == original }) else {
+        draft.error = "该套装已不存在。"
+        return
       }
-    } else if !pres.barBackground.isEmpty {
-      pres.barBackground = ""
-      Services.shared.updatePresentation(pres)
+      outfits[index].name = name
+    } else {
+      guard outfits.count < WidgetOutfit.maxSaved else {
+        draft.error = "个人套装最多可保存 \(WidgetOutfit.maxSaved) 套。"
+        return
+      }
+      let presentation = effectivePreviewPresentation
+      outfits.append(WidgetOutfit(name: name, view: presentation.view, style: presentation.style))
     }
+    guard services.updateWidgetOutfits(outfits) else {
+      draft.error = "无法保存套装，请检查配置文件夹的写入权限。"
+      return
+    }
+    selectedOutfitName = name
+    outfitNameDraft = nil
+  }
+
+  func removeSelectedOutfit() {
+    let services = Services.shared
+    let outfits = services.config.widgetOutfits.filter { $0.name != selectedOutfitName }
+    if services.updateWidgetOutfits(outfits) { selectedOutfitName = "" }
   }
 
   func flushPendingCommits() {
     commitTemplateName()
-    commitBarLength()
-    commitScreenEdgeThickness()
-    commitBarBackground()
+    commitWidgetStyle()
   }
 
   // —— 弹窗与编辑器入口 ——
@@ -795,9 +785,8 @@ struct SettingsRootView: View {
               .frame(maxWidth: .infinity)
           }
           .scrollContentBackground(.hidden)
-        } else if section == .display {
-          // 显示与位置页：实时预览固定在上方，下方设置独立滚动。
-          DisplaySettingsPage(viewModel: viewModel)
+        } else if section.hasDisplayPreview {
+          DisplaySettingsPage(viewModel: viewModel, showAppearance: section == .appearance)
             .frame(maxWidth: 1040, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 26)
             .padding(.top, 18)
@@ -809,7 +798,7 @@ struct SettingsRootView: View {
                 switch section {
                 case .schedule, .timeline, .timetable, .templates:
                   ScheduleSettingsPage(viewModel: viewModel, section: section)
-                case .display:
+                case .display, .appearance:
                   EmptyView()
                 case .notifications:
                   NotificationsSettingsPage(viewModel: viewModel)
@@ -860,7 +849,7 @@ struct SettingsRootView: View {
 
 // MARK: - 通用液态玻璃卡片、徽标与对齐开关行
 
-private struct SettingsCard<Content: View>: View {
+struct SettingsCard<Content: View>: View {
   @ObservedObject private var services = Services.shared
   let content: Content
 
@@ -1781,453 +1770,135 @@ private struct SegmentEditorSheet: View {
 private struct DisplaySettingsPage: View {
   @ObservedObject var viewModel: SettingsViewModel
   @ObservedObject private var services = Services.shared
+  let showAppearance: Bool
 
   var body: some View {
-    let _ = services.uiRevision
-    let savedPres = services.config.presentation
-    let previewPres = viewModel.effectivePreviewPresentation
-    let clearGlass = (savedPres.glassStyle == .clear)
-    let now = viewModel.previewNow
-    let plan = services.plan(for: now)
+    let saved = services.config.presentation
+    let preview = viewModel.effectivePreviewPresentation
+    let clearGlass = saved.glassStyle == .clear
+    let now = viewModel.previewExample ? WidgetExample.now : viewModel.previewNow
+    let segments = viewModel.previewExample ? WidgetExample.segments : services.plan(for: now).segments
 
     VStack(alignment: .leading, spacing: 12) {
-      VStack(alignment: .leading, spacing: 3) {
-        Text("显示与位置")
-          .font(.system(size: 26, weight: .semibold))
-        Text("调整桌面组件的显示样式、显示范围与位置。")
-          .font(.system(size: 12.5))
-          .foregroundStyle(.secondary)
+      Picker("预览进度", selection: $viewModel.previewExample) {
+        Text("实际进度").tag(false)
+        Text("示例进度").tag(true)
       }
-
-      // 固定在顶部的实时预览卡（滚动下方选项时始终可见）
+      .pickerStyle(.segmented)
+      .frame(maxWidth: 250)
       DisplayLivePreviewCard(
-        presentation: previewPres,
-        segments: plan.segments,
+        presentation: preview,
+        segments: segments,
         now: now,
         hovered: viewModel.previewHovered,
         clearGlass: clearGlass,
-        onHoverChange: { inside in
-          viewModel.previewHovered = inside
-        }
+        onHoverChange: { viewModel.previewHovered = $0 }
       )
+      if !services.settingsWriteError.isEmpty {
+        Label(services.settingsWriteError, systemImage: "exclamationmark.triangle.fill")
+          .font(.callout).foregroundStyle(.orange)
+      }
 
-      // 下方独立滚动的设置卡片
       ScrollView {
-        AdaptiveGlassGroup(spacing: 12) {
-          VStack(alignment: .leading, spacing: 12) {
-            // 显示形式卡片
-            SettingsCard {
-              VStack(alignment: .leading, spacing: 10) {
-                Text("显示形式")
-                  .font(.system(size: 15.5, weight: .semibold))
-                Text("选择桌面组件的样式。")
-                  .font(.system(size: 12))
-                  .foregroundStyle(.secondary)
-                ViewModeChoiceGrid(
-                  selected: savedPres.view,
-                  clearGlass: clearGlass,
-                  onSelect: { newView in
-                    guard savedPres.view != newView else { return }
-                    var next = savedPres
-                    next.view = newView
-                    services.updatePresentation(next)
-                  }
-                )
-              }
-            }
-
-            // 显示设置 + 位置设置（宽窗口双列，窄窗口纵向堆叠）
-            ViewThatFits(in: .horizontal) {
-              HStack(alignment: .top, spacing: 12) {
-                displayOptionsCard(savedPres: savedPres, previewPres: previewPres)
-                locationOptionsCard(savedPres: savedPres, previewPres: previewPres)
-                  .frame(width: 390)
-              }
-              VStack(alignment: .leading, spacing: 12) {
-                displayOptionsCard(savedPres: savedPres, previewPres: previewPres)
-                locationOptionsCard(savedPres: savedPres, previewPres: previewPres)
-              }
-            }
-
-            // 行为设置卡片
-            SettingsCard {
-              VStack(alignment: .leading, spacing: 10) {
-                Text("行为设置")
-                  .font(.system(size: 15.5, weight: .semibold))
-
-                AlignedToggleRow(
-                  title: "显示桌面组件",
-                  isOn: Binding(
-                    get: { savedPres.visible },
-                    set: { val in
-                      var next = savedPres
-                      next.visible = val
-                      services.updatePresentation(next)
-                    }
-                  )
-                )
-
-                if savedPres.view != .screenEdge {
-                  Divider()
-                  AlignedToggleRow(
-                    title: "紧贴边缘",
-                    description: "关闭后保留一点间距",
-                    isOn: Binding(
-                      get: { savedPres.flushWithEdge },
-                      set: { val in
-                        var next = savedPres
-                        next.flushWithEdge = val
-                        services.updatePresentation(next)
-                      }
-                    )
-                  )
-
-                  Divider()
-                  AlignedToggleRow(
-                    title: "贴边自动隐藏",
-                    description: "鼠标靠近时展开组件",
-                    isOn: Binding(
-                      get: { savedPres.autoHideAtEdge },
-                      set: { val in
-                        var next = savedPres
-                        next.autoHideAtEdge = val
-                        services.updatePresentation(next)
-                      }
-                    )
-                  )
-                }
-              }
-            }
+        VStack(alignment: .leading, spacing: 12) {
+          SettingsCard {
+            ViewModeChoiceGrid(selected: saved.view, clearGlass: clearGlass,
+                               onSelect: viewModel.selectWidgetView)
           }
-          .padding(.vertical, 2)
+          if showAppearance {
+            WidgetAppearanceOptions(viewModel: viewModel)
+          } else {
+            displayOptions()
+            positionOptions(saved)
+          }
         }
+        .padding(.vertical, 2)
       }
       .scrollContentBackground(.hidden)
       .adaptiveScrollEdgeEffect(for: .top)
     }
-    .onAppear {
-      viewModel.refreshDisplays()
-    }
+    .onAppear { viewModel.refreshDisplays() }
   }
 
-  @ViewBuilder
-  private func displayOptionsCard(
-    savedPres: PresentationSettings,
-    previewPres: PresentationSettings
-  ) -> some View {
+  private func presentationBinding<T>(_ key: WritableKeyPath<PresentationSettings, T>) -> Binding<T> {
+    Binding(
+      get: { services.config.presentation[keyPath: key] },
+      set: { value in
+        var presentation = services.config.presentation
+        presentation[keyPath: key] = value
+        services.updatePresentation(presentation)
+      }
+    )
+  }
+
+  private func displayOptions() -> some View {
     SettingsCard {
       VStack(alignment: .leading, spacing: 12) {
-        Text("显示设置")
-          .font(.system(size: 15.5, weight: .semibold))
-
-        VStack(alignment: .leading, spacing: 6) {
-          Text("显示范围")
-            .font(.system(size: 13.5, weight: .medium))
-          Picker(
-            "显示范围",
-            selection: Binding(
-              get: { savedPres.scope },
-              set: { s in
-                var next = savedPres
-                next.scope = s
-                services.updatePresentation(next)
-              }
-            )
-          ) {
-            Text("全天").tag(PresentationSettings.ScopeMode.allDay)
-            Text("当前时段").tag(PresentationSettings.ScopeMode.currentBlock)
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
+        Toggle("显示桌面组件", isOn: presentationBinding(\.visible))
+        Picker("显示范围", selection: presentationBinding(\.scope)) {
+          Text("全天").tag(PresentationSettings.ScopeMode.allDay)
+          Text("当前时段").tag(PresentationSettings.ScopeMode.currentBlock)
         }
-
-        if savedPres.view == .bar {
-          Divider()
-
-          VStack(alignment: .leading, spacing: 6) {
-            let currentLength = viewModel.pendingBarLength ?? savedPres.effectiveBarLength
-            let isDefaultLength = (viewModel.pendingBarLength == nil && savedPres.barLengthDip == PresentationSettings.defaultBarLength)
-            HStack {
-              Text("长条长度")
-                .font(.system(size: 13.5, weight: .medium))
-              Spacer()
-              Text("\(isDefaultLength ? "默认 · " : "")\(currentLength) pt")
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-            }
-            Slider(
-              value: Binding(
-                get: { Double(currentLength) },
-                set: { val in
-                  viewModel.previewBarLength(Int(val.rounded()))
-                }
-              ),
-              in: Double(PresentationSettings.minBarLength)...Double(PresentationSettings.maxBarLength),
-              step: 10
-            )
-            .accessibilityLabel("长条长度")
-
-            HStack {
-              Text("左右贴边时调整竖向长度。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-              Spacer()
-              Button("恢复默认长度") {
-                viewModel.resetBarLength()
-              }
-              .controlSize(.small)
-            }
-          }
-
-          Divider()
-
-          VStack(alignment: .leading, spacing: 8) {
-            let activeHex = viewModel.pendingBarBackground ?? savedPres.barBackground
-            let hasCustomBg = !activeHex.isEmpty
-
-            AlignedToggleRow(
-              title: "自定义背景色",
-              description: LiquidGlassCapabilities.isAvailable
-                ? "关闭时使用原生液态玻璃背景"
-                : "关闭时使用系统背景材质",
-              isOn: Binding(
-                get: { hasCustomBg },
-                set: { enabled in
-                  viewModel.setCustomBarBackgroundEnabled(enabled)
-                }
-              )
-            )
-
-            if hasCustomBg {
-              HStack {
-                Text("长条背景颜色")
-                  .font(.system(size: 13))
-                  .foregroundStyle(.secondary)
-                Spacer()
-                ColorPicker(
-                  "长条背景颜色",
-                  selection: Binding(
-                    get: {
-                      WidgetPalette.color(fromHex: activeHex) ?? Color(nsColor: .windowBackgroundColor)
-                    },
-                    set: { newColor in
-                      let hex = WidgetPalette.hexString(from: newColor)
-                      viewModel.previewBarBackground(hex)
-                    }
-                  ),
-                  supportsOpacity: false
-                )
-                .labelsHidden()
-                .accessibilityLabel("长条背景颜色")
-
-                Text("#\(activeHex.uppercased())")
-                  .font(.system(size: 12, design: .monospaced))
-                  .foregroundStyle(.secondary)
-              }
-            }
-          }
+        Picker("顶部状态栏显示", selection: presentationBinding(\.menuBarDisplay)) {
+          Text("仅图标").tag(PresentationSettings.MenuBarDisplayMode.iconOnly)
+          Text("图标与剩余时间").tag(PresentationSettings.MenuBarDisplayMode.countdown)
+          Text("图标、节次与剩余时间").tag(PresentationSettings.MenuBarDisplayMode.detailed)
         }
-
-        Divider()
-
-        VStack(alignment: .leading, spacing: 6) {
-          Text("顶部状态栏显示")
-            .font(.system(size: 13.5, weight: .medium))
-          Picker(
-            "顶部状态栏显示",
-            selection: Binding(
-              get: { savedPres.menuBarDisplay },
-              set: { mode in
-                var next = savedPres
-                next.menuBarDisplay = mode
-                services.updatePresentation(next)
-              }
-            )
-          ) {
-            Text("仅图标").tag(PresentationSettings.MenuBarDisplayMode.iconOnly)
-            Text("倒计时").tag(PresentationSettings.MenuBarDisplayMode.countdown)
-            Text("节次与倒计时").tag(PresentationSettings.MenuBarDisplayMode.detailed)
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-        }
-
         if LiquidGlassCapabilities.isAvailable {
-          Divider()
-          VStack(alignment: .leading, spacing: 6) {
-            Text("液态玻璃通透度")
-              .font(.system(size: 13.5, weight: .medium))
-            Picker(
-              "液态玻璃通透度",
-              selection: Binding(
-                get: { savedPres.glassStyle },
-                set: { style in
-                  var next = savedPres
-                  next.glassStyle = style
-                  services.updatePresentation(next)
-                }
-              )
-            ) {
-              Text("通透玻璃（推荐）").tag(PresentationSettings.GlassStyle.clear)
-              Text("标准玻璃").tag(PresentationSettings.GlassStyle.regular)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            Text("开启系统「减少透明度 / 增强对比度」时自动保证可读性。")
-              .font(.system(size: 11.5))
-              .foregroundStyle(.secondary)
+          Picker("液态玻璃通透度", selection: presentationBinding(\.glassStyle)) {
+            Text("通透玻璃").tag(PresentationSettings.GlassStyle.clear)
+            Text("标准玻璃").tag(PresentationSettings.GlassStyle.regular)
           }
         }
       }
     }
   }
 
-  @ViewBuilder
-  private func locationOptionsCard(
-    savedPres: PresentationSettings,
-    previewPres: PresentationSettings
-  ) -> some View {
-    let displays = viewModel.displays
-    let savedMonitorId = savedPres.monitorId
-    let monitorAvailable = savedMonitorId.isEmpty || displays.contains(where: { $0.id == savedMonitorId })
-
+  private func positionOptions(_ presentation: PresentationSettings) -> some View {
     SettingsCard {
       VStack(alignment: .leading, spacing: 12) {
-        Text("位置设置")
-          .font(.system(size: 15.5, weight: .semibold))
-
-        // 多显示器选择
-        VStack(alignment: .leading, spacing: 5) {
-          Text("组件所在显示器")
-            .font(.system(size: 13.5, weight: .medium))
-          Picker(
-            "组件所在显示器",
-            selection: Binding(
-              get: { savedMonitorId },
-              set: { newId in
-                guard savedPres.monitorId != newId else { return }
-                var next = savedPres
-                next.monitorId = newId
-                services.updatePresentation(next)
-              }
-            )
-          ) {
-            Text("跟随系统主显示器").tag("")
-            ForEach(displays) { display in
-              Text(display.label).tag(display.id)
-            }
-            if !monitorAvailable {
-              Text("上次选择的显示器不可用").tag(savedMonitorId)
-            }
+        Picker("组件所在显示器", selection: presentationBinding(\.monitorId)) {
+          Text("跟随系统主显示器").tag("")
+          ForEach(viewModel.displays) { Text($0.label).tag($0.id) }
+          if !presentation.monitorId.isEmpty,
+             !viewModel.displays.contains(where: { $0.id == presentation.monitorId }) {
+            Text("上次选择的显示器不可用").tag(presentation.monitorId)
           }
-          .labelsHidden()
-          .accessibilityLabel("组件所在显示器")
-
-          Text(
-            monitorAvailable
-              ? "只改变组件所在位置，不更改 macOS 的主显示器。"
-              : "该显示器不可用，组件定位时会回退到系统主屏。"
-          )
-          .font(.system(size: 11.5))
-          .foregroundStyle(monitorAvailable ? Color.secondary : Color.orange)
         }
-
-        Divider()
-
-        if savedPres.view == .screenEdge {
-          let currentThickness = viewModel.pendingScreenEdgeThickness ?? savedPres.screenEdgeThickness
-          VStack(alignment: .leading, spacing: 6) {
-            HStack {
-              Text("边框粗细")
-                .font(.system(size: 13.5, weight: .medium))
-              Spacer()
-              Text("\(currentThickness) pt")
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-            }
-            Slider(
-              value: Binding(
-                get: { Double(currentThickness) },
-                set: { val in
-                  viewModel.previewScreenEdgeThickness(Int(val.rounded()))
-                }
-              ),
-              in: Double(PresentationSettings.minScreenEdgeThickness)...Double(PresentationSettings.maxScreenEdgeThickness),
-              step: 1
-            )
-            .accessibilityLabel("边框粗细")
-            Text("鼠标可穿过边框，全天进度从首段开始到末段结束。")
-              .font(.system(size: 11.5))
-              .foregroundStyle(.secondary)
+        Toggle("使用完整屏幕区域", isOn: Binding(
+          get: { services.config.presentation.usesFullDisplay },
+          set: { value in
+            var next = services.config.presentation
+            next.coverTaskbar = value
+            services.updatePresentation(next)
           }
-
-          if savedPres.scope == .allDay {
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-              Text("全天配色")
-                .font(.system(size: 13.5, weight: .medium))
-              Picker(
-                "全天配色",
-                selection: Binding(
-                  get: { savedPres.screenEdgeColors },
-                  set: { colors in
-                    guard savedPres.screenEdgeColors != colors else { return }
-                    var next = savedPres
-                    next.screenEdgeColors = colors
-                    services.updatePresentation(next)
-                  }
-                )
-              ) {
-                Text("按时段分色").tag(PresentationSettings.ScreenEdgeColors.schedule)
-                Text("跟随当前时段").tag(PresentationSettings.ScreenEdgeColors.currentState)
-              }
-              .pickerStyle(.segmented)
-              .labelsHidden()
-              Text("分色按各时段的实际时长排列，较浅部分尚未到达。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+        ))
+        if presentation.view != .screenEdge {
+          Picker("贴边位置", selection: Binding(
+            get: { services.config.presentation.edge },
+            set: { edge in
+              var next = services.config.presentation
+              next.edge = edge
+              next.offsetX = 0
+              next.offsetY = 0
+              services.updatePresentation(next)
             }
+          )) {
+            Text("顶部").tag(PresentationSettings.Edge.top)
+            Text("底部").tag(PresentationSettings.Edge.bottom)
+            Text("左侧").tag(PresentationSettings.Edge.left)
+            Text("右侧").tag(PresentationSettings.Edge.right)
           }
-        } else {
-          VStack(alignment: .leading, spacing: 10) {
-            Text("贴边位置")
-              .font(.system(size: 13.5, weight: .medium))
-            Picker(
-              "贴边位置",
-              selection: Binding(
-                get: { savedPres.edge },
-                set: { newEdge in
-                  var next = savedPres
-                  next.edge = newEdge
-                  next.offsetX = 0
-                  next.offsetY = 0
-                  services.updatePresentation(next)
-                }
-              )
-            ) {
-              Text("顶部").tag(PresentationSettings.Edge.top)
-              Text("底部").tag(PresentationSettings.Edge.bottom)
-              Text("左侧").tag(PresentationSettings.Edge.left)
-              Text("右侧").tag(PresentationSettings.Edge.right)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            HStack(spacing: 8) {
-              Button("恢复居中位置") {
-                var next = savedPres
-                next.visible = true
-                next.offsetX = 0
-                next.offsetY = 0
-                services.updatePresentation(next)
-              }
-              .adaptiveGlassButton(prominent: false)
-
-              Text("也可连续三击桌面组件归中。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-            }
+          Button("恢复居中位置") {
+            var next = services.config.presentation
+            next.offsetX = 0
+            next.offsetY = 0
+            next.visible = true
+            services.updatePresentation(next)
           }
+          .help("也可连续三击桌面组件归中")
+          Toggle("紧贴边缘", isOn: presentationBinding(\.flushWithEdge))
+          Toggle("贴边自动隐藏", isOn: presentationBinding(\.autoHideAtEdge))
         }
       }
     }

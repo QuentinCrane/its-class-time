@@ -1,0 +1,346 @@
+import ClassTimeEngine
+import SwiftUI
+
+@MainActor
+final class OutfitNameDraft: ObservableObject, Identifiable {
+  let id = UUID()
+  let originalName: String?
+  @Published var name: String
+  @Published var error = ""
+
+  init(name: String? = nil) {
+    originalName = name
+    self.name = name ?? ""
+  }
+}
+
+struct WidgetAppearanceOptions: View {
+  @ObservedObject var viewModel: SettingsViewModel
+  @ObservedObject private var services = Services.shared
+
+  var body: some View {
+    let presentation = viewModel.effectivePreviewPresentation
+    shapeOptions(presentation)
+    paletteOptions(presentation.style.colors)
+    outfitOptions(services.config.widgetOutfits)
+  }
+
+  private func styleBinding<T>(_ field: WritableKeyPath<WidgetStyle, T>) -> Binding<T> {
+    Binding(
+      get: { viewModel.effectivePreviewPresentation.style[keyPath: field] },
+      set: { value in viewModel.editWidgetStyle { $0[keyPath: field] = value } }
+    )
+  }
+
+  private func dimension(_ title: String, _ field: WritableKeyPath<WidgetStyle, Int>,
+                         _ range: ClosedRange<Int>, fallback: Int? = nil) -> some View {
+    let stored = viewModel.effectivePreviewPresentation.style[keyPath: field]
+    let value = fallback ?? stored
+    let binding = Binding(
+      get: { Double(value) },
+      set: { value in viewModel.editWidgetStyle(debounce: true) { $0[keyPath: field] = Int(value.rounded()) } }
+    )
+    return VStack(alignment: .leading, spacing: 4) {
+      HStack {
+        Text(title)
+        Spacer()
+        Text("\(value) pt").monospacedDigit().foregroundStyle(.secondary)
+      }
+      Slider(value: binding, in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(value) 点")
+    }
+  }
+
+  private func shapeOptions(_ presentation: PresentationSettings) -> some View {
+    let style = presentation.style
+    let side = presentation.edge.isSide
+    return SettingsCard {
+      VStack(alignment: .leading, spacing: 12) {
+        switch presentation.view {
+        case .bar:
+          Picker("长条样式", selection: styleBinding(\.barStyle)) {
+            Text("经典分节").tag(WidgetStyle.BarStyle.classic)
+            Text("色块").tag(WidgetStyle.BarStyle.blocks)
+            Text("细线").tag(WidgetStyle.BarStyle.fineLine)
+          }
+          dimension("长条长度", \.barLengthDip, 240...1600, fallback: presentation.effectiveBarLength)
+          dimension("长条厚度", \.barThicknessDip, 24...60, fallback: style.barThickness(vertical: side))
+          dimension("外壳圆角", \.barCornerDip, 0...30, fallback: style.barCornerDip < 0
+            ? Int(style.barCorner(vertical: side)) : nil)
+          dimension("分节间距", \.barGapDip, 0...16)
+        case .ring:
+          Picker("圆环样式", selection: styleBinding(\.ringStyle)) {
+            Text("经典圆环").tag(WidgetStyle.RingStyle.classic)
+            Text("刻度仪表").tag(WidgetStyle.RingStyle.instrument)
+            Text("圆角方盘").tag(WidgetStyle.RingStyle.roundedSquare)
+          }
+          dimension("盘面大小", \.ringDiameterDip, 112...256)
+          dimension("环线粗细", \.ringStrokeDip, 3...14)
+          Picker("中心读数", selection: styleBinding(\.ringReadout)) {
+            Text("剩余时间").tag(WidgetStyle.RingReadout.remaining)
+            Text("进度百分比").tag(WidgetStyle.RingReadout.progress)
+            Text("结束时间").tag(WidgetStyle.RingReadout.endTime)
+          }
+        case .screenEdge:
+          Picker("边框样式", selection: styleBinding(\.screenEdgeStyle)) {
+            Text("实线").tag(WidgetStyle.ScreenEdgeStyle.solid)
+            Text("双轨").tag(WidgetStyle.ScreenEdgeStyle.doubleRail)
+            Text("柔光").tag(WidgetStyle.ScreenEdgeStyle.softLine)
+          }
+          dimension("边框粗细", \.screenEdgeThickness, 4...24)
+          dimension("离屏幕边缘", \.screenEdgeInsetDip, 0...32)
+          if presentation.scope == .allDay {
+            Picker("全天配色", selection: styleBinding(\.screenEdgeColors)) {
+              Text("按时段分色").tag(PresentationSettings.ScreenEdgeColors.schedule)
+              Text("跟随当前时段").tag(PresentationSettings.ScreenEdgeColors.currentState)
+            }
+            if style.screenEdgeColors == .schedule {
+              Toggle("平滑颜色交界", isOn: styleBinding(\.screenEdgeGradient))
+            }
+          }
+          Toggle("高亮进度前沿", isOn: styleBinding(\.screenEdgeHighlight))
+        }
+        Button("恢复形态默认值") {
+          viewModel.editWidgetStyle { $0.resetShape(presentation.view) }
+        }
+      }
+    }
+  }
+
+  private func paletteOptions(_ colors: WidgetColors) -> some View {
+    SettingsCard {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("组件皮肤").font(.headline)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 8)], alignment: .leading) {
+          ForEach(WidgetPresets.skins) { skin in
+            Button {
+              viewModel.editWidgetStyle { $0.colors = skin.colors }
+            } label: {
+              HStack(spacing: 5) {
+                ForEach([WidgetColors.Field.focusColor, .restColor, .lunchColor], id: \.self) { field in
+                  Circle()
+                    .fill(WidgetPalette.color(fromHex: skin.colors[field]) ?? field.defaultColor)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                }
+                Text(skin.name)
+              }
+            }
+            .accessibilityAddTraits(skin.colors == colors ? .isSelected : [])
+          }
+        }
+        Divider()
+        Text("自定义颜色").font(.headline)
+        ForEach(WidgetColors.Field.allCases, id: \.self) { field in
+          HStack {
+            ColorPicker(field.title, selection: Binding(
+              get: {
+                let colors = viewModel.effectivePreviewPresentation.style.colors
+                let value = field == .longRestColor
+                  ? WidgetPalette.kindHex(.longBreak, colors: colors) : colors[field]
+                return WidgetPalette.color(fromHex: value) ?? field.defaultColor
+              },
+              set: { color in
+                let hex = WidgetPalette.hexString(from: color)
+                guard !hex.isEmpty else { return }
+                viewModel.editWidgetStyle(debounce: true) { $0.colors[field] = hex }
+              }
+            ), supportsOpacity: false)
+            Spacer()
+            Text(colors[field].isEmpty ? "系统" : "#\(colors[field])")
+              .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Button("恢复默认") { viewModel.editWidgetStyle { $0.colors[field] = "" } }
+              .disabled(colors[field].isEmpty)
+              .accessibilityLabel("恢复\(field.title)默认颜色")
+          }
+        }
+      }
+    }
+  }
+
+  private func outfitOptions(_ saved: [WidgetOutfit]) -> some View {
+    let selected = saved.first { $0.name == viewModel.selectedOutfitName }
+    return VStack(spacing: 12) {
+      SettingsCard {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("内置套装").font(.headline)
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], alignment: .leading) {
+            ForEach(WidgetPresets.outfits) { outfit in
+              Button(outfit.name) { viewModel.applyOutfit(outfit) }
+            }
+          }
+        }
+      }
+      SettingsCard {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("个人套装").font(.headline)
+          if !saved.isEmpty {
+            Picker("已保存的套装", selection: $viewModel.selectedOutfitName) {
+              Text("选择套装").tag("")
+              ForEach(saved) { Text($0.name).tag($0.name) }
+            }
+          }
+          if let selected {
+            HStack {
+              Text(selected.name).font(.callout)
+              Spacer()
+              Button("应用套装") { viewModel.applyOutfit(selected) }
+              Button("重命名") { viewModel.outfitNameDraft = OutfitNameDraft(name: selected.name) }
+              Button("删除", role: .destructive) { viewModel.confirmRemoveOutfit = true }
+            }
+          }
+          Button("保存当前套装") { viewModel.outfitNameDraft = OutfitNameDraft() }
+            .disabled(saved.count >= WidgetOutfit.maxSaved)
+        }
+      }
+    }
+    .sheet(item: $viewModel.outfitNameDraft) { draft in
+      OutfitNameSheet(draft: draft, onSave: { viewModel.saveOutfit(draft) },
+                      onCancel: { viewModel.outfitNameDraft = nil })
+    }
+    .alert("删除套装", isPresented: $viewModel.confirmRemoveOutfit) {
+      Button("取消", role: .cancel) {}
+      Button("删除", role: .destructive) { viewModel.removeSelectedOutfit() }
+    } message: {
+      Text("删除「\(viewModel.selectedOutfitName)」？当前组件外观会保留。")
+    }
+  }
+}
+
+private struct OutfitNameSheet: View {
+  @ObservedObject var draft: OutfitNameDraft
+  let onSave: () -> Void
+  let onCancel: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(draft.originalName == nil ? "保存当前套装" : "重命名套装").font(.headline)
+      TextField("套装名称", text: $draft.name).textFieldStyle(.roundedBorder)
+      if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.red).font(.callout) }
+      HStack {
+        Spacer()
+        Button("取消", action: onCancel).keyboardShortcut(.cancelAction)
+        Button("保存", action: onSave).keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(20)
+    .frame(width: 340)
+  }
+}
+
+private extension WidgetColors.Field {
+  var title: String {
+    switch self {
+    case .focusColor: return "上课"
+    case .restColor: return "短课间"
+    case .longRestColor: return "长休息"
+    case .lunchColor: return "午休"
+    case .barBackground: return "长条底色"
+    case .ringBackground: return "圆环底色"
+    case .trackColor: return "进度底轨"
+    case .inkColor: return "组件文字"
+    }
+  }
+
+  var defaultColor: Color {
+    switch self {
+    case .focusColor: return WidgetPalette.kindColor(.focus)
+    case .restColor, .longRestColor: return WidgetPalette.kindColor(.shortBreak)
+    case .lunchColor: return WidgetPalette.kindColor(.lunch)
+    case .barBackground, .ringBackground: return Color(nsColor: .windowBackgroundColor)
+    case .trackColor: return Color(nsColor: .secondaryLabelColor)
+    case .inkColor: return .primary
+    }
+  }
+}
+
+private enum WidgetPresets {
+  struct Skin: Identifiable {
+    let name: String
+    let colors: WidgetColors
+    var id: String { name }
+
+    init(_ name: String, _ values: [String] = []) {
+      self.name = name
+      let fields: [WidgetColors.Field] = [
+        .barBackground, .ringBackground, .focusColor, .restColor,
+        .longRestColor, .lunchColor, .trackColor, .inkColor,
+      ]
+      var colors = WidgetColors()
+      for (field, value) in zip(fields, values) { colors[field] = value }
+      self.colors = colors
+    }
+  }
+
+  static let skins = [
+    Skin("系统经典"),
+    Skin("午夜蓝", ["15243A", "15243A", "79ACFF", "53D6BD", "A89AFB", "F4C377", "42536D", "EEF4FF"]),
+    Skin("薄荷", ["EBF7F1", "EBF7F1", "087D67", "408CBB", "7663A7", "AC5A1E", "ABC7BB", "19372D"]),
+    Skin("砂岩", ["FAF0E3", "FAF0E3", "A54E38", "39766E", "81649A", "BD7723", "DCCCBD", "442C23"]),
+    Skin("鸢尾", ["281F3C", "281F3C", "C1A5FF", "6ED2CB", "F59DC1", "F4CA78", "5E4A76", "FCF3FF"]),
+    Skin("极光", ["142A30", "142A30", "54DEB4", "7BBFFF", "AFA6FC", "FFCD82", "45616A", "F3FFFD"]),
+    Skin("铅笔", ["252C35", "252C35", "EFF3F8", "B5C1CF", "9CA9BC", "D9C489", "5D6775", "F5F7FA"]),
+    Skin("樱雾", ["FFF1F5", "FFF1F5", "A94172", "326F8A", "6B60AB", "AA602C", "DABCC9", "421F35"]),
+  ]
+
+  static let outfits: [WidgetOutfit] = [
+    outfit("系统经典", .bar, 0) { _ in },
+    outfit("蓝调长条", .bar, 1) {
+      $0.barStyle = .blocks
+      $0.barLengthDip = 760
+      $0.barThicknessDip = 46
+      $0.barCornerDip = 10
+      $0.barGapDip = 7
+    },
+    outfit("薄荷细线", .bar, 2) {
+      $0.barStyle = .fineLine
+      $0.barLengthDip = 460
+      $0.barThicknessDip = 25
+      $0.barCornerDip = 5
+    },
+    outfit("砂岩仪表", .ring, 3) {
+      $0.ringStyle = .instrument
+      $0.ringReadout = .progress
+      $0.ringDiameterDip = 178
+      $0.ringStrokeDip = 6
+    },
+    outfit("鸢尾方盘", .ring, 4) {
+      $0.ringStyle = .roundedSquare
+      $0.ringDiameterDip = 186
+      $0.ringStrokeDip = 9
+    },
+    outfit("极光双轨", .screenEdge, 5) {
+      $0.screenEdgeStyle = .doubleRail
+      $0.screenEdgeThickness = 14
+      $0.screenEdgeInsetDip = 8
+    },
+  ]
+
+  private static func outfit(_ name: String, _ view: PresentationSettings.ViewMode, _ skin: Int,
+                             _ configure: (inout WidgetStyle) -> Void) -> WidgetOutfit {
+    var style = WidgetStyle()
+    style.colors = skins[skin].colors
+    configure(&style)
+    return WidgetOutfit(name: name, view: view, style: style)
+  }
+}
+
+enum WidgetExample {
+  static let now = WallClock(year: 2026, month: 11, day: 23, hour: 10, minute: 23)
+  static let segments: [Segment] = [
+    segment("第一节", .focus, 8, 0, 8, 45),
+    segment("课间", .shortBreak, 8, 45, 9, 0),
+    segment("第二节", .focus, 9, 0, 9, 45),
+    segment("长休息", .longBreak, 9, 45, 10, 0),
+    segment("第三节", .focus, 10, 0, 10, 45),
+    segment("午休", .lunch, 11, 0, 12, 30),
+    segment("第四节", .focus, 12, 30, 13, 15),
+  ]
+
+  private static func segment(_ label: String, _ kind: SegmentKind,
+                              _ startHour: Int, _ startMinute: Int, _ endHour: Int, _ endMinute: Int) -> Segment {
+    Segment(id: label, label: label, kind: kind, start: TimeOfDay(hour: startHour, minute: startMinute),
+            end: TimeOfDay(hour: endHour, minute: endMinute))
+  }
+}

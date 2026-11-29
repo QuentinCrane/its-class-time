@@ -51,6 +51,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   @Published private(set) var uiRevision: Int = 0
   @Published private(set) var launchAtLoginError: String = ""
   @Published private(set) var launchAtLoginRequiresApproval: Bool = false
+  @Published private(set) var settingsWriteError = ""
 
   private init() {}
 
@@ -253,13 +254,32 @@ final class Services: ObservableObject, @unchecked Sendable {
     return true
   }
 
-  func updatePresentation(_ presentation: PresentationSettings) {
+  @discardableResult
+  func updatePresentation(_ presentation: PresentationSettings) -> Bool {
     lock.lock()
-    configStorage.presentation = presentation
-    persistConfigLocked()
-    recomputeLocked()
+    var next = configStorage
+    next.presentation = presentation
+    let saved = commitConfigLocked(next)
     lock.unlock()
-    notifyChanged(.presentation)
+    reportSettingsWrite(saved, kind: .presentation)
+    return saved
+  }
+
+  func updateWidgetOutfits(_ outfits: [WidgetOutfit]) -> Bool {
+    lock.lock()
+    var next = configStorage
+    next.widgetOutfits = outfits
+    let saved = commitConfigLocked(next)
+    lock.unlock()
+    reportSettingsWrite(saved, kind: .snapshot)
+    return saved
+  }
+
+  private func reportSettingsWrite(_ saved: Bool, kind: ChangeKind) {
+    DispatchQueue.main.async {
+      self.settingsWriteError = saved ? "" : "无法保存设置，请检查配置文件夹的写入权限。"
+    }
+    if saved { notifyChanged(kind) }
   }
 
   func updateNotifications(_ notifications: NotificationSettings) {
