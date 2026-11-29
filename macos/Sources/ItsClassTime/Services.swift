@@ -11,6 +11,19 @@ enum SaveScope: Int, CaseIterable {
   case permanent = 1
 }
 
+struct TimelinePlanTarget: Hashable {
+  let scope: SaveScope
+  private let dateKey: String?
+  private let templateId: String?
+
+  init(config: AppConfig, scope: SaveScope, dateKey: String) {
+    self.scope = scope
+    self.dateKey = scope == .todayOnly ? dateKey : nil
+    let usesOverride = scope == .todayOnly && hasOverride(config, dateKey: dateKey)
+    templateId = usesOverride ? nil : config.selectedTemplateId
+  }
+}
+
 struct PlanSnapshot: Sendable {
   var segments: [Segment]
   var revision: Int
@@ -32,6 +45,7 @@ func nowClock(at date: Date = .now, in timeZone: TimeZone = .current) -> WallClo
 final class Services: ObservableObject, @unchecked Sendable {
   static let shared = Services()
   static let staleTodayPlanMessage = "日期已变化，请重新打开今天的计划后再试。"
+  static let staleTimelinePlanMessage = "时间轴显示的计划已变更，请重新拖动。"
 
   enum ChangeKind {
     case all
@@ -221,7 +235,10 @@ final class Services: ObservableObject, @unchecked Sendable {
   // —— 变更操作 ——
 
   @discardableResult
-  func applyScheduleEdit(_ segments: [Segment], scope: SaveScope, dateKey: String, error: inout String) -> Bool {
+  func applyScheduleEdit(
+    _ segments: [Segment], scope: SaveScope, dateKey: String,
+    timelineTarget: TimelinePlanTarget? = nil, error: inout String
+  ) -> Bool {
     error = ""
     guard validateSegments(segments) else {
       error = "时段存在重叠或时间不合法"
@@ -229,14 +246,20 @@ final class Services: ObservableObject, @unchecked Sendable {
     }
 
     lock.lock()
+    guard scope == .permanent || dateKey == nowClock().dateKey else {
+      lock.unlock()
+      error = Self.staleTodayPlanMessage
+      return false
+    }
+    if let timelineTarget,
+       timelineTarget != TimelinePlanTarget(config: configStorage, scope: scope, dateKey: dateKey) {
+      lock.unlock()
+      error = Self.staleTimelinePlanMessage
+      return false
+    }
     var next = configStorage
     switch scope {
     case .todayOnly:
-      guard dateKey == nowClock().dateKey else {
-        lock.unlock()
-        error = Self.staleTodayPlanMessage
-        return false
-      }
       setOverride(&next, dateKey: dateKey, segments: segments)
     case .permanent:
       guard let idx = next.templates.firstIndex(where: { $0.id == next.selectedTemplateId }) else {

@@ -25,6 +25,7 @@ final class TimelineEditorViewModel: ObservableObject {
 }
 
 private struct TimelineDragPreview {
+  let planTarget: TimelinePlanTarget
   let segmentId: String
   let range: TimelineRange
 }
@@ -33,6 +34,7 @@ struct InteractiveTimelineView: View {
   @ObservedObject var model: TimelineEditorViewModel
   @GestureState private var dragPreview: TimelineDragPreview? = nil
   let segments: [Segment]
+  let planTarget: TimelinePlanTarget
   let viewingTodayPlan: Bool
   let snapMinutes: Int
   let onChangeSnap: (Int) -> Void
@@ -64,6 +66,7 @@ struct InteractiveTimelineView: View {
     let labelStepHours = pxPerHour >= 55.0 ? 1 : 2
     let now = nowClock()
     let nowMinute = now.minutesSinceMidnight
+    let activePreview = currentDragPreview
 
     VStack(alignment: .leading, spacing: 10) {
       Text("拖动时段或两端调整时间；双击时段编辑，双击空白处新增。")
@@ -118,7 +121,7 @@ struct InteractiveTimelineView: View {
               .contentShape(Rectangle())
               .gesture(
                 SpatialTapGesture(count: 2).onEnded { value in
-                  guard dragPreview == nil else { return }
+                  guard currentDragPreview == nil else { return }
                   let rawMin = minuteForX(value.location.x)
                   let snapped = max(0, snapToTimelineStep(rawMin, step: snapMinutes))
                   if snapped >= 1439 {
@@ -169,7 +172,7 @@ struct InteractiveTimelineView: View {
             // 时段块
             ForEach(segments) { segment in
               let original = TimelineRange(start: segment.start.totalMinutes, end: segment.end.totalMinutes)
-              let preview = dragPreview?.segmentId == segment.id ? dragPreview?.range : nil
+              let preview = activePreview?.segmentId == segment.id ? activePreview?.range : nil
               let displayed = preview ?? original
               let startX = xForMinute(displayed.start)
               let blockWidth = max(16.0, xForMinute(displayed.end) - startX)
@@ -178,6 +181,7 @@ struct InteractiveTimelineView: View {
 
               TimelineSegmentBlockView(
                 segment: segment,
+                planTarget: planTarget,
                 displayStart: displayed.start,
                 displayEnd: displayed.end,
                 width: blockWidth,
@@ -198,6 +202,7 @@ struct InteractiveTimelineView: View {
               .offset(x: startX, y: headerHeight + 6)
               .zIndex(preview == nil ? 1 : 10)
             }
+            .id(planTarget)
           }
           .frame(width: totalWidth, height: canvasHeight, alignment: .topLeading)
           .coordinateSpace(name: "timelineCanvas")
@@ -232,13 +237,17 @@ struct InteractiveTimelineView: View {
     }
   }
 
+  private var currentDragPreview: TimelineDragPreview? {
+    dragPreview?.planTarget == planTarget ? dragPreview : nil
+  }
+
   private var isCurrentlyOverlapping: Bool {
-    guard let dragPreview else { return false }
+    guard let dragPreview = currentDragPreview else { return false }
     return isOverlapping(dragId: dragPreview.segmentId, start: dragPreview.range.start, end: dragPreview.range.end)
   }
 
   private func timelineStatusLine() -> String {
-    if let dragPreview,
+    if let dragPreview = currentDragPreview,
        let startTod = TimeOfDay.fromTotalMinutes(dragPreview.range.start),
        let endTod = TimeOfDay.fromTotalMinutes(dragPreview.range.end) {
       let rangeText = "\(startTod.descriptionText)–\(endTod.descriptionText)"
@@ -258,6 +267,7 @@ struct InteractiveTimelineView: View {
 
 private struct TimelineSegmentBlockView: View {
   let segment: Segment
+  let planTarget: TimelinePlanTarget
   let displayStart: Int
   let displayEnd: Int
   let width: CGFloat
@@ -342,7 +352,7 @@ private struct TimelineSegmentBlockView: View {
     DragGesture(minimumDistance: minimumDistance, coordinateSpace: .named("timelineCanvas"))
       .updating(dragPreview) { value, preview, _ in
         let range = rangeAfterDrag(mode, value.translation.width)
-        preview = TimelineDragPreview(segmentId: segment.id, range: range)
+        preview = TimelineDragPreview(planTarget: planTarget, segmentId: segment.id, range: range)
       }
       .onEnded { value in
         onDragEnd(rangeAfterDrag(mode, value.translation.width))

@@ -359,8 +359,9 @@ final class SettingsViewModel: ObservableObject {
   }
 
   func applyTimelineDragEdit(
-    segmentId: String, startMinute: Int, endMinute: Int, scope: SaveScope, planClock: WallClock
+    segmentId: String, startMinute: Int, endMinute: Int, planClock: WallClock, target: TimelinePlanTarget
   ) {
+    let scope = target.scope
     let visibleScope: SaveScope = viewingTodayPlan ? .todayOnly : .permanent
     guard isWindowVisible, selectedSection == .timeline, scope == visibleScope else { return }
     let permanent = scope == .permanent
@@ -371,6 +372,11 @@ final class SettingsViewModel: ObservableObject {
       return
     }
     let cfg = services.config
+    guard target == TimelinePlanTarget(config: cfg, scope: scope, dateKey: planClock.dateKey) else {
+      noticeIsError = true
+      noticeText = Services.staleTimelinePlanMessage
+      return
+    }
     var base: [Segment] = permanent
       ? (selectedTemplate(cfg)?.segments ?? [])
       : effectiveSegments(cfg, now: planClock).segments
@@ -396,7 +402,9 @@ final class SettingsViewModel: ObservableObject {
       return
     }
     var err = ""
-    guard services.applyScheduleEdit(sorted, scope: scope, dateKey: planClock.dateKey, error: &err) else {
+    guard services.applyScheduleEdit(
+      sorted, scope: scope, dateKey: planClock.dateKey, timelineTarget: target, error: &err
+    ) else {
       noticeIsError = true
       noticeText = err
       return
@@ -1051,10 +1059,13 @@ private struct ScheduleSettingsPage: View {
           }
         }
       case .timeline:
+        let scope: SaveScope = permanent ? .permanent : .todayOnly
+        let target = TimelinePlanTarget(config: cfg, scope: scope, dateKey: now.dateKey)
         SettingsCard {
           InteractiveTimelineView(
             model: viewModel.timelineModel,
             segments: displayedSegments,
+            planTarget: target,
             viewingTodayPlan: !permanent,
             snapMinutes: cfg.presentation.timelineSnapMinutes,
             onChangeSnap: { newSnap in
@@ -1065,7 +1076,7 @@ private struct ScheduleSettingsPage: View {
             onCommitDrag: { id, start, end in
               viewModel.applyTimelineDragEdit(
                 segmentId: id, startMinute: start, endMinute: end,
-                scope: permanent ? .permanent : .todayOnly, planClock: now
+                planClock: now, target: target
               )
             },
             onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent, planClock: now) },
