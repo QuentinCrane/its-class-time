@@ -92,12 +92,21 @@ public struct WidgetStyle: Equatable, Sendable {
 }
 
 public struct WidgetOutfit: Equatable, Sendable, Identifiable {
+  public struct ID: Hashable, Sendable {
+    // Windows compares saved names by their UTF-8 bytes.
+    private let bytes: Data
+
+    public init(name: String) {
+      bytes = Data(name.utf8)
+    }
+  }
+
   public static let maxSaved = 32
   public static let maxNameLength = 36
   // The Windows configuration reader accepts longer pasted names within this UTF-8 limit.
   public static let maxStoredNameBytes = 4 * maxNameLength
 
-  public var id: String { name }
+  public var id: ID { ID(name: name) }
   public var name: String
   public var view: PresentationSettings.ViewMode
   public var style: WidgetStyle
@@ -106,6 +115,10 @@ public struct WidgetOutfit: Equatable, Sendable, Identifiable {
     self.name = name
     self.view = view
     self.style = style
+  }
+
+  public static func == (lhs: WidgetOutfit, rhs: WidgetOutfit) -> Bool {
+    lhs.id == rhs.id && lhs.view == rhs.view && lhs.style == rhs.style
   }
 
   public static func cleanedName(_ name: String) -> String? {

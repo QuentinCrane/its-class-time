@@ -147,7 +147,7 @@ final class SettingsViewModel: ObservableObject {
   @Published var appearanceSection: WidgetAppearanceSection = .shape
   @Published var selectedWidgetColor: WidgetColors.Field = .focusColor
   @Published private var pendingWidgetStyle: WidgetStyle?
-  @Published var selectedOutfitName = ""
+  @Published var selectedOutfitID: WidgetOutfit.ID?
   @Published var outfitNameDraft: OutfitNameDraft?
   @Published var outfitRemovalConfirmation: OutfitRemovalConfirmation?
   @Published private(set) var outfitRemovalNotice: OutfitRemovalNotice?
@@ -333,13 +333,15 @@ final class SettingsViewModel: ObservableObject {
     }
     let services = Services.shared
     var outfits = services.config.widgetOutfits
-    guard !outfits.contains(where: { $0.name == name && $0.name != draft.originalName }) else {
+    let id = WidgetOutfit.ID(name: name)
+    let originalID = draft.originalName.map { WidgetOutfit.ID(name: $0) }
+    guard id == originalID || !outfits.contains(where: { $0.id == id }) else {
       draft.error = "已存在同名套装。"
       return
     }
     switch draft.operation {
-    case .rename(let original):
-      guard let index = outfits.firstIndex(where: { $0.name == original }) else {
+    case .rename:
+      guard let index = outfits.firstIndex(where: { $0.id == originalID }) else {
         draft.error = "该套装已不存在。"
         return
       }
@@ -355,7 +357,7 @@ final class SettingsViewModel: ObservableObject {
       draft.error = "无法保存套装，请检查配置文件夹的写入权限。"
       return
     }
-    selectedOutfitName = name
+    selectedOutfitID = id
     outfitRemovalNotice = nil
     outfitNameDraft = nil
   }
@@ -377,7 +379,7 @@ final class SettingsViewModel: ObservableObject {
     let services = Services.shared
     var error = ""
     if services.removeWidgetOutfit(matching: confirmation.outfit, error: &error) {
-      selectedOutfitName = services.config.widgetOutfits.first?.name ?? ""
+      selectedOutfitID = services.config.widgetOutfits.first?.id
       outfitRemovalNotice = OutfitRemovalNotice(message: "套装已删除。", isError: false)
     } else {
       outfitRemovalNotice = OutfitRemovalNotice(message: error, isError: true)

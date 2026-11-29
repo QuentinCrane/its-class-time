@@ -434,14 +434,15 @@ public func parseConfig(_ text: String, error: inout String) -> AppConfig? {
   }
 
   if let outfits = root["widgetOutfits"] as? [Any] {
-    var names: Set<String> = []
+    var names: Set<WidgetOutfit.ID> = []
     for rawItem in outfits {
       guard config.widgetOutfits.count < WidgetOutfit.maxSaved else { break }
       guard let item = rawItem as? [String: Any],
             let rawName = item["name"] as? String, let name = WidgetOutfit.cleanedName(rawName),
             let rawView = item["view"] as? String,
             let view = PresentationSettings.ViewMode(rawValue: rawView),
-            let style = item["style"] as? [String: Any], names.insert(name).inserted else { continue }
+            let style = item["style"] as? [String: Any],
+            names.insert(WidgetOutfit.ID(name: name)).inserted else { continue }
       config.widgetOutfits.append(WidgetOutfit(name: name, view: view, style: readWidgetStyle(style)))
     }
   }

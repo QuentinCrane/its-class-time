@@ -302,7 +302,7 @@ struct WidgetAppearanceOptions: View {
   }
 
   private func outfitOptions(_ saved: [WidgetOutfit], current: PresentationSettings) -> some View {
-    let selected = saved.first { $0.name == viewModel.selectedOutfitName } ?? saved.first
+    let selected = saved.first { $0.id == viewModel.selectedOutfitID } ?? saved.first
     return VStack(spacing: 12) {
       SettingsCard {
         VStack(alignment: .leading, spacing: 10) {
@@ -322,10 +322,10 @@ struct WidgetAppearanceOptions: View {
           Text("个人套装").font(.headline)
           if let selected {
             Picker("已保存的套装", selection: Binding(
-              get: { saved.first { $0.name == viewModel.selectedOutfitName }?.name ?? selected.name },
-              set: { viewModel.selectedOutfitName = $0 }
+              get: { saved.first { $0.id == viewModel.selectedOutfitID }?.id ?? selected.id },
+              set: { viewModel.selectedOutfitID = $0 }
             )) {
-              ForEach(saved) { Text($0.name).tag($0.name) }
+              ForEach(saved) { Text($0.name).tag($0.id) }
             }
             HStack(spacing: 8) {
               WidgetAppearanceThumbnail(view: selected.view, style: selected.style)

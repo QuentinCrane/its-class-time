@@ -731,6 +731,17 @@ func testWidgetAppearance(_ schedule: Schedule) {
   check(parseConfig(serializeConfig(configWithPastedOutfit)) == configWithPastedOutfit,
         "粘贴名称超过键入长度时仍能回读个人套装")
 
+  let composed = WidgetOutfit(name: "Caf\u{00E9}", view: .ring, style: config.presentation.style)
+  let decomposed = WidgetOutfit(name: "Cafe\u{0301}", view: .ring, style: config.presentation.style)
+  check(composed.name == decomposed.name && composed.id != decomposed.id && composed != decomposed,
+        "个人套装按 Windows 的 UTF-8 名称字节区分 Unicode 等价文本")
+  var duplicate = composed
+  duplicate.view = .bar
+  var configWithEquivalentNames = config
+  configWithEquivalentNames.widgetOutfits = [composed, decomposed, duplicate]
+  check(parseConfig(serializeConfig(configWithEquivalentNames))?.widgetOutfits == [composed, decomposed],
+        "个人套装回读保留不同字节的名称并跳过完全同名项")
+
   let original = try! JSONSerialization.jsonObject(with: Data(serializeConfig(config).utf8)) as! [String: Any]
   var legacy = original
   legacy["presentation"] = [
