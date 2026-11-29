@@ -265,6 +265,10 @@ struct InteractiveTimelineView: View {
             }
           }
         }
+        .onDisappear {
+          model.resetDrag()
+          model.hasInitialScroll = false
+        }
       }
 
       Text(timelineStatusLine())
@@ -326,7 +330,10 @@ private struct TimelineSegmentBlockView: View {
         .highPriorityGesture(
           DragGesture(minimumDistance: 2, coordinateSpace: .named("timelineCanvas"))
             .onChanged { value in onDragLeft(value.translation.width) }
-            .onEnded { _ in onDragEnd() }
+            .onEnded { value in
+              onDragLeft(value.translation.width)
+              onDragEnd()
+            }
         )
 
       // 中间内容与整体移动区
@@ -349,7 +356,10 @@ private struct TimelineSegmentBlockView: View {
       .gesture(
         DragGesture(minimumDistance: 3, coordinateSpace: .named("timelineCanvas"))
           .onChanged { value in onDragBody(value.translation.width) }
-          .onEnded { _ in onDragEnd() }
+          .onEnded { value in
+            onDragBody(value.translation.width)
+            onDragEnd()
+          }
       )
       .onTapGesture(count: 2) {
         onDoubleClick()
@@ -362,7 +372,10 @@ private struct TimelineSegmentBlockView: View {
         .highPriorityGesture(
           DragGesture(minimumDistance: 2, coordinateSpace: .named("timelineCanvas"))
             .onChanged { value in onDragRight(value.translation.width) }
-            .onEnded { _ in onDragEnd() }
+            .onEnded { value in
+              onDragRight(value.translation.width)
+              onDragEnd()
+            }
         )
     }
     .frame(width: width, height: 54)
@@ -378,6 +391,7 @@ private struct TimelineSegmentBlockView: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("时间轴时段 \(segment.label) \(rangeText)")
     .accessibilityHint("拖动移动时段，双击打开编辑")
+    .accessibilityAction(named: Text("编辑时段"), onDoubleClick)
   }
 
   @ViewBuilder

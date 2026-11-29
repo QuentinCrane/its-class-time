@@ -330,9 +330,10 @@ final class SettingsViewModel: ObservableObject {
     )
   }
 
-  func openEditor(segment: Segment?, defaultPermanent: Bool) {
+  func openEditor(segment: Segment?, defaultPermanent: Bool, clock: EditorClockField? = nil) {
     let mode: SegmentEditorMode = segment.map { .edit($0) } ?? .create(startMinute: nil)
     presentEditor(mode: mode, defaultPermanent: defaultPermanent)
+    if let clock { activeEditor?.presentClock(clock) }
   }
 
   func openNewEditorAt(minute: Int, defaultPermanent: Bool) {
@@ -408,6 +409,12 @@ final class SettingsViewModel: ObservableObject {
 
 // MARK: - 时段编辑器 ViewModel（支持新增 / 复制 / 编辑，1 分钟精确输入绝不静默取整）
 
+enum EditorClockField {
+  case start, end
+
+  var title: String { self == .start ? "开始时间" : "结束时间" }
+}
+
 enum SegmentEditorMode {
   case create(startMinute: Int?)
   case duplicate(Segment)
@@ -420,6 +427,7 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   let isNewSegment: Bool
   let titleText: String
   let segmentId: String
+  private let originalDate = nowClock().dateKey
   let onSaved: (String) -> Void
   let onCancel: () -> Void
 
@@ -433,6 +441,8 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   @Published var strategy: ShiftStrategy = .keep
   @Published var showDeleteConfirm: Bool = false
   @Published var saveErrorText: String = ""
+  @Published var clockField: EditorClockField?
+  @Published var clockDraft = Date(timeIntervalSinceReferenceDate: 0)
 
   init(
     mode: SegmentEditorMode,
@@ -461,7 +471,7 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
     case .duplicate(let seg):
       self.isNewSegment = true
       self.titleText = "复制时段"
-      self.segmentId = "seg-\(Int(Date().timeIntervalSince1970 * 1000) % 1_000_000)-\(Int.random(in: 10...99))"
+      self.segmentId = "seg-\(UUID().uuidString)"
       self.label = seg.label
       self.kind = seg.kind
       let dur = min(1439, max(1, seg.durationMinutes))
@@ -482,13 +492,12 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
     case .create(let requestedMinute):
       self.isNewSegment = true
       self.titleText = "新增时段"
-      self.segmentId = "seg-\(Int(Date().timeIntervalSince1970 * 1000) % 1_000_000)-\(Int.random(in: 10...99))"
+      self.segmentId = "seg-\(UUID().uuidString)"
       let startMin: Int
       if let m = requestedMinute {
         startMin = min(max(0, m), 1438)
       } else {
-        let base = sortedByStart(Services.shared.currentEffectiveSegments)
-        startMin = min(base.last?.end.totalMinutes ?? (8 * 60), 23 * 60)
+        startMin = 8 * 60
       }
       let dur = min(45, 1439 - startMin)
       let safeStart = TimeOfDay.fromTotalMinutes(startMin) ?? TimeOfDay(hour: 8, minute: 0)
@@ -500,6 +509,24 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
       self.durationText = "\(dur)"
       self.sliderValue = Double(min(180, max(5, dur)))
     }
+  }
+
+  func presentClock(_ field: EditorClockField) {
+    let text = field == .start ? startText : endText
+    let time = TimeOfDay.parse(text) ?? TimeOfDay(hour: 8)
+    clockDraft = Date(timeIntervalSinceReferenceDate: Double(time.totalMinutes * 60))
+    clockField = field
+  }
+
+  func acceptClock(_ field: EditorClockField) {
+    let clock = nowClock(at: clockDraft, in: .gmt)
+    let text = TimeOfDay(hour: clock.hour, minute: clock.minute).descriptionText
+    if field == .start {
+      updateStartText(text)
+    } else {
+      updateEndText(text)
+    }
+    clockField = nil
   }
 
   var sliderRange: ClosedRange<Double> {
@@ -524,7 +551,8 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   }
 
   var existsInSelectedScope: Bool {
-    !isNewSegment && baseSegments.contains(where: { $0.id == segmentId })
+    !isNewSegment && (scope == .permanent || originalDate == nowClock().dateKey)
+      && baseSegments.contains(where: { $0.id == segmentId })
   }
 
   var draftSegment: Segment? {
@@ -544,6 +572,9 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   }
 
   var draftEvaluation: EditOutcome {
+    if scope == .todayOnly && originalDate != nowClock().dateKey {
+      return EditOutcome(status: .invalidRange, message: "日期已变化，请重新打开今天的计划后编辑。")
+    }
     let trimmedName = label.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedName.isEmpty else {
       return EditOutcome(status: .invalidRange, message: "名称不能为空")
@@ -1200,6 +1231,9 @@ private struct ScheduleSettingsPage: View {
               onEdit: {
                 viewModel.openEditor(segment: entry.segment, defaultPermanent: !viewModel.viewingTodayPlan)
               },
+              onEditTime: { field in
+                viewModel.openEditor(segment: entry.segment, defaultPermanent: !viewModel.viewingTodayPlan, clock: field)
+              },
               onDuplicate: {
                 viewModel.openDuplicateEditor(segment: entry.segment, defaultPermanent: !viewModel.viewingTodayPlan)
               }
@@ -1286,24 +1320,14 @@ private struct ScheduleSettingsPage: View {
     }
   }
 
-  private func headerNowChipText(snap: Snapshot) -> String {
-    if let cur = snap.current {
-      let title = (cur.kind == .focus && cur.focusOrdinal > 0)
-        ? "第 \(cur.focusOrdinal) 节"
-        : Formatters.segmentKindLabel(cur.kind)
-      return "\(title) \(Formatters.clock(cur.start))–\(Formatters.clock(cur.end))"
-    }
-    if let nxt = snap.next {
-      return "下一节 \(Formatters.clock(nxt.start))"
-    }
-    return snap.hasSchedule ? "今日已结束" : "空闲"
-  }
+
 }
 
 private struct SegmentRowView: View {
   let segment: Segment
   let focusOrdinal: Int
   let onEdit: () -> Void
+  let onEditTime: (EditorClockField) -> Void
   let onDuplicate: () -> Void
 
   var body: some View {
@@ -1326,10 +1350,19 @@ private struct SegmentRowView: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(segment.label)
           .font(.system(size: 13.5, weight: .semibold))
-        Text("\(Formatters.range(segment)) · \(Formatters.minutes(segment.durationMinutes))")
-          .font(.system(size: 12))
-          .monospacedDigit()
-          .foregroundStyle(.secondary)
+        HStack(spacing: 4) {
+          Button(segment.start.descriptionText) { onEditTime(.start) }
+            .buttonStyle(.link)
+            .accessibilityLabel("编辑 \(segment.label) 开始时间 \(segment.start.descriptionText)")
+          Text("–")
+          Button(segment.end.descriptionText) { onEditTime(.end) }
+            .buttonStyle(.link)
+            .accessibilityLabel("编辑 \(segment.label) 结束时间 \(segment.end.descriptionText)")
+          Text("· \(Formatters.minutes(segment.durationMinutes))")
+        }
+        .font(.system(size: 12))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
       }
 
       Spacer()
@@ -1353,8 +1386,6 @@ private struct SegmentRowView: View {
             .stroke(kindColor.opacity(0.20), lineWidth: 1)
         )
     )
-    .contentShape(Rectangle())
-    .onTapGesture(perform: onEdit)
   }
 }
 
@@ -1492,33 +1523,8 @@ private struct SegmentEditorSheet: View {
           }
 
           HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-              Text("开始（HH:mm）")
-                .font(.system(size: 12.5, weight: .medium))
-              TextField(
-                "10:00",
-                text: Binding(
-                  get: { editor.startText },
-                  set: { editor.updateStartText($0) }
-                )
-              )
-              .textFieldStyle(.roundedBorder)
-              .font(.system(size: 13, design: .monospaced))
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-              Text("结束（HH:mm）")
-                .font(.system(size: 12.5, weight: .medium))
-              TextField(
-                "10:45",
-                text: Binding(
-                  get: { editor.endText },
-                  set: { editor.updateEndText($0) }
-                )
-              )
-              .textFieldStyle(.roundedBorder)
-              .font(.system(size: 13, design: .monospaced))
-            }
+            clockInput(.start, text: Binding(get: { editor.startText }, set: editor.updateStartText))
+            clockInput(.end, text: Binding(get: { editor.endText }, set: editor.updateEndText))
           }
 
           VStack(alignment: .leading, spacing: 6) {
@@ -1633,6 +1639,43 @@ private struct SegmentEditorSheet: View {
       let name = editor.label.isEmpty ? "未命名时段" : editor.label
       let target = (editor.scope == .permanent) ? "常规模板" : "今天的计划"
       Text("删除“\(name)”？此操作会写入\(target)，且无法撤销。")
+    }
+  }
+
+  @ViewBuilder
+  private func clockInput(_ field: EditorClockField, text: Binding<String>) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(field.title).font(.callout)
+      HStack(spacing: 4) {
+        TextField("HH:mm", text: text)
+          .textFieldStyle(.roundedBorder)
+          .font(.system(.body, design: .monospaced))
+          .accessibilityLabel(field.title)
+        Button {
+          editor.presentClock(field)
+        } label: {
+          Image(systemName: "clock")
+        }
+        .accessibilityLabel("选择\(field.title)")
+        .popover(isPresented: Binding(
+          get: { editor.clockField == field },
+          set: { if !$0 && editor.clockField == field { editor.clockField = nil } }
+        )) {
+          VStack(alignment: .leading, spacing: 12) {
+            DatePicker(field.title, selection: $editor.clockDraft, displayedComponents: .hourAndMinute)
+              .datePickerStyle(.stepperField)
+              .environment(\.locale, Locale(identifier: "en_GB"))
+              .environment(\.timeZone, .gmt)
+            HStack {
+              Button("取消") { editor.clockField = nil }.keyboardShortcut(.cancelAction)
+              Spacer()
+              Button("使用时间") { editor.acceptClock(field) }.keyboardShortcut(.defaultAction)
+            }
+          }
+          .frame(minWidth: 205)
+          .padding(14)
+        }
+      }
     }
   }
 
