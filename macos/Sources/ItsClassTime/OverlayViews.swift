@@ -817,6 +817,7 @@ struct ScreenEdgePerimeterView: View {
   var isPreview = false
   var animatesHighlight = true
   var highlightEpoch: TimeInterval = 0
+  @Environment(\.displayScale) private var displayScale
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -831,15 +832,18 @@ struct ScreenEdgePerimeterView: View {
     let current = evaluate(segments, now: now).current?.kind ?? .focus
     let track = palette.track.swiftUIColor
     let accent = palette.color(kind: current, elapsed: true).swiftUIColor
-    let showsHighlight = EdgeProgressHighlight.isVisible(enabled: style.screenEdgeHighlight,
-      highContrast: highContrast, hasPlan: !segments.isEmpty, progress: progress)
+
+    func showsHighlight(at fraction: Double) -> Bool {
+      EdgeProgressHighlight.isVisible(enabled: style.screenEdgeHighlight, highContrast: highContrast,
+                                     hasPlan: !segments.isEmpty, progress: fraction)
+    }
 
     func runColor(_ kind: SegmentKind?, _ elapsed: Bool) -> Color {
       palette.color(kind: kind, elapsed: elapsed).swiftUIColor
     }
 
-    func tint(at position: Double) -> Color {
-      if schedule.isEmpty { return position <= progress ? accent : track }
+    func tint(at position: Double, progressFront: Double) -> Color {
+      if schedule.isEmpty { return position <= progressFront ? accent : track }
       if !stops.isEmpty { return WidgetPalette.screenEdgeColorAt(stops: stops, position: position) }
       if let run = schedule.first(where: { position >= $0.begin && position < $0.end }) {
         return runColor(run.kind, run.elapsed)
@@ -854,22 +858,24 @@ struct ScreenEdgePerimeterView: View {
         let inset = min(CGFloat(style.screenEdgeInsetDip) * scale, edge / 4)
         let frame = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
         let rail = BorderRail(frame: frame, thickness: max(1.2, CGFloat(style.screenEdgeThickness) * scale))
+        let perimeter = rail.lengths.reduce(0, +)
+        let distance = progress * perimeter
+        let filledLength = isPreview ? distance : min(perimeter, (distance * displayScale).rounded() / displayScale)
+        let progressFront = filledLength / perimeter
 
         func draw(_ context: GraphicsContext) {
           if schedule.isEmpty {
-            let runs = [
-              ScreenEdgeRun(begin: 0, end: progress, kind: current, elapsed: true),
-              ScreenEdgeRun(begin: progress, end: 1, kind: nil, elapsed: false),
-            ]
-            rail.fill(context, runs: runs) { _, elapsed in elapsed ? accent : track }
+            rail.fillProgress(context, length: filledLength, fill: accent, track: track, roundTip: !isPreview)
           } else {
             rail.fill(context, runs: schedule, color: runColor)
             rail.fillTransitions(context, stops: stops)
           }
 
-          if showsHighlight {
-            rail.drawHighlight(context, progress: progress, elapsed: elapsed, preview: isPreview,
-                               style: style.screenEdgeStyle, tint: tint)
+          if showsHighlight(at: progress) && showsHighlight(at: progressFront) {
+            rail.drawHighlight(context, progress: progressFront, elapsed: elapsed, preview: isPreview,
+                               style: style.screenEdgeStyle) { position in
+              tint(at: position, progressFront: progressFront)
+            }
           }
         }
 
@@ -895,7 +901,7 @@ struct ScreenEdgePerimeterView: View {
     }
 
     return Group {
-      if showsHighlight && animatesHighlight && !reduceMotion {
+      if showsHighlight(at: progress) && animatesHighlight && !reduceMotion {
         TimelineView(.animation(minimumInterval: EdgeProgressHighlight.frameInterval)) { _ in
           frame(elapsed: ProcessInfo.processInfo.systemUptime - highlightEpoch)
         }
@@ -938,6 +944,43 @@ private struct BorderRail {
   func band(from start: CGFloat, to end: CGFloat) -> Path {
     let inset = start * thickness
     return BorderRail(frame: frame.insetBy(dx: inset, dy: inset), thickness: (end - start) * thickness).path
+  }
+
+  func fillProgress(_ context: GraphicsContext, length: Double, fill: Color, track: Color, roundTip: Bool) {
+    var remaining = length
+    var trackPath = Path()
+    var fillPath = Path()
+    for (side, sideLength) in lengths.enumerated() {
+      let split = min(remaining, sideLength)
+      remaining -= split
+      let curved = roundTip && split > 0 && split < sideLength
+      if split < sideLength {
+        trackPath.addRect(curved ? rects[side] : portion(side: side, along: split...sideLength))
+      }
+      if split > 0 {
+        if curved {
+          fillPath.addPath(roundedProgress(side: side, length: split))
+        } else {
+          fillPath.addRect(portion(side: side, along: 0...split))
+        }
+      }
+    }
+    context.fill(trackPath, with: .color(track))
+    context.fill(fillPath, with: .color(fill))
+  }
+
+  private func roundedProgress(side: Int, length: Double) -> Path {
+    let radius = min(length, thickness / 2)
+    let center = length - radius
+    let ellipse = CGAffineTransform(a: radius, b: 0, c: 0, d: thickness / 2,
+                                    tx: center, ty: thickness / 2)
+    return Path { path in
+      path.move(to: .zero)
+      path.addRelativeArc(center: .zero, radius: 1, startAngle: .degrees(-90),
+                          delta: .degrees(180), transform: ellipse)
+      path.addLine(to: CGPoint(x: 0, y: thickness))
+      path.closeSubpath()
+    }.applying(stripTransform(side: side))
   }
 
   func fill(_ context: GraphicsContext, runs: [ScreenEdgeRun], color: (SegmentKind?, Bool) -> Color) {
@@ -1064,25 +1107,23 @@ private struct BorderRail {
   }
 
   private func portion(side: Int, along: ClosedRange<Double>, cross: ClosedRange<Double> = 0...1) -> CGRect {
-    let rect = rects[side]
-    let offset = thickness * cross.lowerBound
-    let span = thickness * (cross.upperBound - cross.lowerBound)
-    let length = along.upperBound - along.lowerBound
-    switch side {
-    case 0: return CGRect(x: rect.minX + along.lowerBound, y: rect.minY + offset, width: length, height: span)
-    case 1: return CGRect(x: rect.minX + offset, y: rect.minY + along.lowerBound, width: span, height: length)
-    case 2: return CGRect(x: rect.maxX - along.upperBound, y: rect.minY + offset, width: length, height: span)
-    default: return CGRect(x: rect.minX + offset, y: rect.maxY - along.upperBound, width: span, height: length)
-    }
+    CGRect(x: along.lowerBound, y: thickness * cross.lowerBound,
+           width: along.upperBound - along.lowerBound,
+           height: thickness * (cross.upperBound - cross.lowerBound))
+      .applying(stripTransform(side: side))
   }
 
   private func point(side: Int, distance: Double) -> CGPoint {
+    CGPoint(x: distance, y: thickness / 2).applying(stripTransform(side: side))
+  }
+
+  private func stripTransform(side: Int) -> CGAffineTransform {
     let rect = rects[side]
     switch side {
-    case 0: return CGPoint(x: rect.minX + distance, y: rect.midY)
-    case 1: return CGPoint(x: rect.midX, y: rect.minY + distance)
-    case 2: return CGPoint(x: rect.maxX - distance, y: rect.midY)
-    default: return CGPoint(x: rect.midX, y: rect.maxY - distance)
+    case 0: return CGAffineTransform(translationX: rect.minX, y: rect.minY)
+    case 1: return CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: rect.minX, ty: rect.minY)
+    case 2: return CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: rect.maxX, ty: rect.minY)
+    default: return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: rect.minX, ty: rect.maxY)
     }
   }
 }
