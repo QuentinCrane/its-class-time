@@ -31,6 +31,7 @@ func nowClock(at date: Date = .now, in timeZone: TimeZone = .current) -> WallClo
 
 final class Services: ObservableObject, @unchecked Sendable {
   static let shared = Services()
+  static let staleTodayPlanMessage = "日期已变化，请重新打开今天的计划后再试。"
 
   enum ChangeKind {
     case all
@@ -220,7 +221,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   // —— 变更操作 ——
 
   @discardableResult
-  func applyScheduleEdit(_ segments: [Segment], scope: SaveScope, error: inout String) -> Bool {
+  func applyScheduleEdit(_ segments: [Segment], scope: SaveScope, dateKey: String, error: inout String) -> Bool {
     error = ""
     guard validateSegments(segments) else {
       error = "时段存在重叠或时间不合法"
@@ -229,10 +230,14 @@ final class Services: ObservableObject, @unchecked Sendable {
 
     lock.lock()
     var next = configStorage
-    let today = nowClock().dateKey
     switch scope {
     case .todayOnly:
-      setOverride(&next, dateKey: today, segments: segments)
+      guard dateKey == nowClock().dateKey else {
+        lock.unlock()
+        error = Self.staleTodayPlanMessage
+        return false
+      }
+      setOverride(&next, dateKey: dateKey, segments: segments)
     case .permanent:
       guard let idx = next.templates.firstIndex(where: { $0.id == next.selectedTemplateId }) else {
         lock.unlock()
@@ -497,15 +502,25 @@ final class Services: ObservableObject, @unchecked Sendable {
     return true
   }
 
-  func clearTodayOverride() -> Bool {
+  func clearTodayOverride(dateKey: String, error: inout String) -> Bool {
+    error = ""
     lock.lock()
+    guard dateKey == nowClock().dateKey else {
+      lock.unlock()
+      error = Self.staleTodayPlanMessage
+      return false
+    }
     var next = configStorage
-    removeOverride(&next, dateKey: nowClock().dateKey)
+    removeOverride(&next, dateKey: dateKey)
     bumpRevision(&next)
     let saved = commitConfigLocked(next)
     lock.unlock()
 
-    if saved { notifyChanged(.all) }
+    if saved {
+      notifyChanged(.all)
+    } else {
+      error = "无法撤销今日调整，请检查配置文件夹的写入权限。"
+    }
     return saved
   }
 

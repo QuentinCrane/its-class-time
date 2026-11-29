@@ -327,25 +327,26 @@ final class SettingsViewModel: ObservableObject {
     )
   }
 
-  func openEditor(segment: Segment?, defaultPermanent: Bool, clock: EditorClockField? = nil) {
+  func openEditor(segment: Segment?, defaultPermanent: Bool, planClock: WallClock, clock: EditorClockField? = nil) {
     let mode: SegmentEditorMode = segment.map { .edit($0) } ?? .create(startMinute: nil)
-    presentEditor(mode: mode, defaultPermanent: defaultPermanent)
+    presentEditor(mode: mode, defaultPermanent: defaultPermanent, planClock: planClock)
     if let clock { activeEditor?.presentClock(clock) }
   }
 
-  func openNewEditorAt(minute: Int, defaultPermanent: Bool) {
-    presentEditor(mode: .create(startMinute: minute), defaultPermanent: defaultPermanent)
+  func openNewEditorAt(minute: Int, defaultPermanent: Bool, planClock: WallClock) {
+    presentEditor(mode: .create(startMinute: minute), defaultPermanent: defaultPermanent, planClock: planClock)
   }
 
-  func openDuplicateEditor(segment: Segment, defaultPermanent: Bool) {
-    presentEditor(mode: .duplicate(segment), defaultPermanent: defaultPermanent)
+  func openDuplicateEditor(segment: Segment, defaultPermanent: Bool, planClock: WallClock) {
+    presentEditor(mode: .duplicate(segment), defaultPermanent: defaultPermanent, planClock: planClock)
   }
 
-  private func presentEditor(mode: SegmentEditorMode, defaultPermanent: Bool) {
+  private func presentEditor(mode: SegmentEditorMode, defaultPermanent: Bool, planClock: WallClock) {
     let scope: SaveScope = defaultPermanent ? .permanent : .todayOnly
     activeEditor = SegmentEditorViewModel(
       mode: mode,
       initialScope: scope,
+      planClock: planClock,
       onSaved: { [weak self] message in
         self?.noticeIsError = false
         self?.noticeText = message
@@ -357,14 +358,22 @@ final class SettingsViewModel: ObservableObject {
     )
   }
 
-  func applyTimelineDragEdit(segmentId: String, startMinute: Int, endMinute: Int, scope: SaveScope) {
+  func applyTimelineDragEdit(
+    segmentId: String, startMinute: Int, endMinute: Int, scope: SaveScope, planClock: WallClock
+  ) {
     let visibleScope: SaveScope = viewingTodayPlan ? .todayOnly : .permanent
     guard isWindowVisible, selectedSection == .timeline, scope == visibleScope else { return }
     let permanent = scope == .permanent
-    let cfg = Services.shared.config
+    let services = Services.shared
+    guard permanent || planClock.dateKey == services.todayKey else {
+      noticeIsError = true
+      noticeText = Services.staleTodayPlanMessage
+      return
+    }
+    let cfg = services.config
     var base: [Segment] = permanent
       ? (selectedTemplate(cfg)?.segments ?? [])
-      : Services.shared.currentEffectiveSegments
+      : effectiveSegments(cfg, now: planClock).segments
 
     guard let idx = base.firstIndex(where: { $0.id == segmentId }) else {
       noticeIsError = true
@@ -387,14 +396,14 @@ final class SettingsViewModel: ObservableObject {
       return
     }
     var err = ""
-    guard Services.shared.applyScheduleEdit(sorted, scope: scope, error: &err) else {
+    guard services.applyScheduleEdit(sorted, scope: scope, dateKey: planClock.dateKey, error: &err) else {
       noticeIsError = true
       noticeText = err
       return
     }
     noticeIsError = false
     if permanent {
-      noticeText = Services.shared.usingTodayOverride
+      noticeText = services.usingTodayOverride
         ? "时间轴调整已保存到常规模板；今天仍按临时计划执行。"
         : "时间轴调整已保存到常规模板。"
     } else {
@@ -425,7 +434,7 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   let isNewSegment: Bool
   let titleText: String
   let segmentId: String
-  private let originalDate = nowClock().dateKey
+  let planClock: WallClock
   let onSaved: (String) -> Void
   let onCancel: () -> Void
 
@@ -445,12 +454,14 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   init(
     mode: SegmentEditorMode,
     initialScope: SaveScope,
+    planClock: WallClock,
     onSaved: @escaping (String) -> Void,
     onCancel: @escaping () -> Void
   ) {
     self.onSaved = onSaved
     self.onCancel = onCancel
     self.scope = initialScope
+    self.planClock = planClock
 
     switch mode {
     case .edit(let seg):
@@ -553,12 +564,15 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
     if scope == .permanent {
       return sortedByStart(selectedTemplate(cfg)?.segments ?? [])
     }
-    return sortedByStart(Services.shared.currentEffectiveSegments)
+    return sortedByStart(effectiveSegments(cfg, now: planClock).segments)
+  }
+
+  private var isPlanDateCurrent: Bool {
+    scope == .permanent || planClock.dateKey == Services.shared.todayKey
   }
 
   var existsInSelectedScope: Bool {
-    !isNewSegment && (scope == .permanent || originalDate == nowClock().dateKey)
-      && baseSegments.contains(where: { $0.id == segmentId })
+    !isNewSegment && isPlanDateCurrent && baseSegments.contains(where: { $0.id == segmentId })
   }
 
   var draftSegment: Segment? {
@@ -577,8 +591,8 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   }
 
   var draftEvaluation: EditOutcome {
-    if scope == .todayOnly && originalDate != nowClock().dateKey {
-      return EditOutcome(status: .invalidRange, message: "日期已变化，请重新打开今天的计划后编辑。")
+    guard isPlanDateCurrent else {
+      return EditOutcome(status: .invalidRange, message: Services.staleTodayPlanMessage)
     }
     guard let start = parsedStart else {
       return EditOutcome(status: .invalidRange, message: "开始时间格式应为 HH:mm（00:00–23:59）")
@@ -701,11 +715,14 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
 
   func commitSave() {
     let evaluation = draftEvaluation
-    guard evaluation.ok else { return }
+    guard evaluation.ok else {
+      saveErrorText = conflictDescription(evaluation)
+      return
+    }
     var err = ""
     let services = Services.shared
     let todayHadOverride = hasOverride(services.config, dateKey: services.todayKey)
-    if services.applyScheduleEdit(evaluation.segments, scope: scope, error: &err) {
+    if services.applyScheduleEdit(evaluation.segments, scope: scope, dateKey: planClock.dateKey, error: &err) {
       let msg: String
       if scope == .todayOnly {
         msg = "今日计划已更新；常规模板未改变。"
@@ -721,13 +738,18 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   }
 
   func performDelete() {
+    guard !isNewSegment else { return }
+    guard isPlanDateCurrent else {
+      saveErrorText = Services.staleTodayPlanMessage
+      return
+    }
     let outcome = removeSegment(baseSegments, id: segmentId)
     guard outcome.ok else {
       saveErrorText = outcome.message
       return
     }
     var err = ""
-    if Services.shared.applyScheduleEdit(outcome.segments, scope: scope, error: &err) {
+    if Services.shared.applyScheduleEdit(outcome.segments, scope: scope, dateKey: planClock.dateKey, error: &err) {
       onSaved(scope == .todayOnly ? "时段已从今天的计划中删除。" : "时段已从模板中删除。")
     } else {
       saveErrorText = err
@@ -949,9 +971,10 @@ private struct ScheduleSettingsPage: View {
     let cfg = services.config
     let template = selectedTemplate(cfg)
     let now = nowClock()
-    let todayHasOverride = hasOverride(cfg, dateKey: now.dateKey)
+    let todayPlan = effectiveSegments(cfg, now: now)
+    let todayHasOverride = todayPlan.fromOverride
     let displayedSegments = sortedByStart(viewModel.viewingTodayPlan
-      ? services.currentEffectiveSegments : template?.segments ?? [])
+      ? todayPlan.segments : template?.segments ?? [])
     let permanent = !viewModel.viewingTodayPlan
 
     VStack(alignment: .leading, spacing: 14) {
@@ -1004,7 +1027,7 @@ private struct ScheduleSettingsPage: View {
               Text("时段安排").font(.headline)
               Spacer()
               Button("新增时段", systemImage: "plus") {
-                viewModel.openEditor(segment: nil, defaultPermanent: permanent)
+                viewModel.openEditor(segment: nil, defaultPermanent: permanent, planClock: now)
               }
               .adaptiveGlassButton(prominent: true)
             }
@@ -1012,15 +1035,16 @@ private struct ScheduleSettingsPage: View {
               Text(permanent ? "模板还没有安排时段。" : "今天没有安排的时段。")
                 .foregroundStyle(.secondary)
             } else {
-              groupedSegmentList(displayedSegments)
+              groupedSegmentList(displayedSegments, permanent: permanent, planClock: now)
             }
             if !permanent && todayHasOverride {
               Button("撤销今日调整") {
-                if services.clearTodayOverride() {
+                var error = ""
+                if services.clearTodayOverride(dateKey: now.dateKey, error: &error) {
                   viewModel.noticeIsError = false
                   viewModel.noticeText = "已撤销今天的临时调整，恢复按常规模板执行。"
                 } else {
-                  showError("无法撤销今日调整，请检查配置文件夹的写入权限。")
+                  showError(error)
                 }
               }
             }
@@ -1040,11 +1064,12 @@ private struct ScheduleSettingsPage: View {
             },
             onCommitDrag: { id, start, end in
               viewModel.applyTimelineDragEdit(
-                segmentId: id, startMinute: start, endMinute: end, scope: permanent ? .permanent : .todayOnly
+                segmentId: id, startMinute: start, endMinute: end,
+                scope: permanent ? .permanent : .todayOnly, planClock: now
               )
             },
-            onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent) },
-            onCreateAtMinute: { viewModel.openNewEditorAt(minute: $0, defaultPermanent: permanent) },
+            onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent, planClock: now) },
+            onCreateAtMinute: { viewModel.openNewEditorAt(minute: $0, defaultPermanent: permanent, planClock: now) },
             onNoticeError: showError
           )
           .id(permanent ? cfg.selectedTemplateId : now.dateKey)
@@ -1056,13 +1081,13 @@ private struct ScheduleSettingsPage: View {
             schedule: template,
             permanent: permanent,
             todayDateKey: now.dateKey,
-            onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent) }
+            onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent, planClock: now) }
           )
         }
         SettingsCard {
           VStack(alignment: .leading, spacing: 10) {
             Text("今日概览").font(.headline)
-            todayOverviewBody(cfg: cfg, now: now, snap: services.snapshot, todayHasOverride: todayHasOverride)
+            todayOverviewBody(cfg: cfg, now: now, segments: todayPlan.segments, todayHasOverride: todayHasOverride)
           }
         }
       case .templates:
@@ -1196,7 +1221,7 @@ private struct ScheduleSettingsPage: View {
   }
 
   @ViewBuilder
-  private func groupedSegmentList(_ sorted: [Segment]) -> some View {
+  private func groupedSegmentList(_ sorted: [Segment], permanent: Bool, planClock: WallClock) -> some View {
     let groups = buildGroups(sorted)
     VStack(alignment: .leading, spacing: 10) {
       ForEach(groups) { group in
@@ -1212,13 +1237,15 @@ private struct ScheduleSettingsPage: View {
               segment: entry.segment,
               focusOrdinal: entry.ordinal,
               onEdit: {
-                viewModel.openEditor(segment: entry.segment, defaultPermanent: !viewModel.viewingTodayPlan)
+                viewModel.openEditor(segment: entry.segment, defaultPermanent: permanent, planClock: planClock)
               },
               onEditTime: { field in
-                viewModel.openEditor(segment: entry.segment, defaultPermanent: !viewModel.viewingTodayPlan, clock: field)
+                viewModel.openEditor(
+                  segment: entry.segment, defaultPermanent: permanent, planClock: planClock, clock: field
+                )
               },
               onDuplicate: {
-                viewModel.openDuplicateEditor(segment: entry.segment, defaultPermanent: !viewModel.viewingTodayPlan)
+                viewModel.openDuplicateEditor(segment: entry.segment, defaultPermanent: permanent, planClock: planClock)
               }
             )
           }
@@ -1231,10 +1258,11 @@ private struct ScheduleSettingsPage: View {
   private func todayOverviewBody(
     cfg: AppConfig,
     now: WallClock,
-    snap: Snapshot,
+    segments source: [Segment],
     todayHasOverride: Bool
   ) -> some View {
-    let segments = sortedByStart(services.currentEffectiveSegments)
+    let segments = sortedByStart(source)
+    let snap = evaluate(segments, now: now)
     VStack(alignment: .leading, spacing: 8) {
       if segments.isEmpty {
         if todayHasOverride {
@@ -1467,7 +1495,7 @@ private struct SegmentEditorView: View {
       } else {
         Text(
           editor.scope == .todayOnly
-            ? "只影响今天（\(services.todayKey)），不改动常规模板。"
+            ? "修改用于 \(editor.planClock.dateKey) 的临时计划。"
             : "修改会写入当前模板，并按生效星期重复。"
         )
         .font(.system(size: 12))
