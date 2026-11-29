@@ -34,6 +34,10 @@ enum DisplayCatalog {
     return primaryScreen
   }
 
+  static func widgetFrame(_ screen: NSScreen, presentation: PresentationSettings) -> NSRect {
+    presentation.usesFullDisplay ? screen.frame : screen.visibleFrame
+  }
+
   static func screenContaining(point: NSPoint) -> NSScreen? {
     if let hit = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
       return hit
@@ -170,9 +174,9 @@ extension WidgetPalette {
   }
 
   @MainActor
-  static func kindRGBA(_ kind: SegmentKind) -> RGBAColor {
+  static func kindRGBA(_ kind: SegmentKind, colors: WidgetColors) -> RGBAColor {
     var resolved = NSColor(srgbRed: 0.31, green: 0.42, blue: 0.93, alpha: 1.0)
-    let source = kindNSColor(kind)
+    let source = nsColor(fromHex: kindHex(kind, colors: colors)) ?? kindNSColor(kind)
     if let app = NSApp {
       app.effectiveAppearance.performAsCurrentDrawingAppearance {
         if let c = source.usingColorSpace(.sRGB) {
@@ -191,8 +195,12 @@ extension WidgetPalette {
   }
 
   @MainActor
-  static func screenEdgeRunRGBA(kind: SegmentKind?, elapsed: Bool) -> RGBAColor {
+  static func screenEdgeRunRGBA(kind: SegmentKind?, elapsed: Bool, colors: WidgetColors) -> RGBAColor {
     guard let kind else {
+      if let rgb = parseHexRGB(colors[.trackColor]) {
+        return RGBAColor(r: Double(rgb.r) / 255, g: Double(rgb.g) / 255, b: Double(rgb.b) / 255,
+                         a: elapsed ? 1 : 0.46)
+      }
       return RGBAColor(
         r: 100.0 / 255.0,
         g: 117.0 / 255.0,
@@ -200,17 +208,17 @@ extension WidgetPalette {
         a: elapsed ? (172.0 / 255.0) : (80.0 / 255.0)
       )
     }
-    var base = kindRGBA(kind)
+    var base = kindRGBA(kind, colors: colors)
     base.a = elapsed ? 1.0 : (112.0 / 255.0)
     return base
   }
 
   @MainActor
-  static func screenEdgeColorStops(runs: [ScreenEdgeRun]) -> [ScreenEdgeColorStop] {
+  static func screenEdgeColorStops(runs: [ScreenEdgeRun], colors: WidgetColors) -> [ScreenEdgeColorStop] {
     buildScreenEdgeBlendStops(runs).map { stop in
       ScreenEdgeColorStop(
         position: stop.position,
-        rgba: screenEdgeRunRGBA(kind: stop.kind, elapsed: stop.elapsed)
+        rgba: screenEdgeRunRGBA(kind: stop.kind, elapsed: stop.elapsed, colors: colors)
       )
     }
   }

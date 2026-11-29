@@ -4,6 +4,31 @@ import ClassTimeEngine
 import SwiftUI
 
 enum WidgetPalette {
+  static func colorField(_ kind: SegmentKind) -> WidgetColors.Field {
+    switch kind {
+    case .focus: return .focusColor
+    case .shortBreak: return .restColor
+    case .longBreak: return .longRestColor
+    case .lunch: return .lunchColor
+    }
+  }
+
+  static func kindHex(_ kind: SegmentKind, colors: WidgetColors) -> String {
+    let hex = colors[colorField(kind)]
+    return hex.isEmpty && kind == .longBreak ? colors[.restColor] : hex
+  }
+
+  static func configuredColor(_ kind: SegmentKind, colors: WidgetColors, highContrast: Bool) -> Color {
+    if highContrast { return .primary }
+    return color(fromHex: kindHex(kind, colors: colors)) ?? kindColor(kind)
+  }
+
+  static func ink(_ colors: WidgetColors, background: WidgetColors.Field) -> Color {
+    if let custom = color(fromHex: colors[.inkColor]) { return custom }
+    let hex = colors[background]
+    guard !hex.isEmpty else { return .primary }
+    return isDarkHex(hex) ? .white : .black
+  }
   static func kindColor(_ kind: SegmentKind) -> Color {
     switch kind {
     case .focus:
@@ -168,9 +193,10 @@ struct WidgetSurfaceBackground: View {
   @Environment(\.colorSchemeContrast) private var contrast
   var shape: AnyShape
   var accent: Color
+  var drawsMaterial = false
 
   var body: some View {
-    if LiquidGlassCapabilities.isAvailable {
+    if LiquidGlassCapabilities.isAvailable && !drawsMaterial {
       // macOS 26+：宿主 NSPanel 已由原生 AppKit NSGlassEffectView 承载折射液态玻璃，
       // 遵循 Apple Adopting Liquid Glass 规范，禁止再叠加第二层半透明材质。
       if contrast == .increased {
@@ -209,7 +235,7 @@ final class OverlayStateModel: ObservableObject {
   @Published var allDay: Bool = true
   @Published var collapsed: Bool = false
   @Published var muted: Bool = false
-  @Published var barBackground: String = ""
+  @Published var style = WidgetStyle()
   @Published var hoveredSegmentId: String? = nil
   @Published var clock: WallClock = nowClock()
   @Published var effectiveSegments: [Segment] = []
@@ -218,33 +244,36 @@ final class OverlayStateModel: ObservableObject {
   @Published var focusCompleted: Int = 0
   @Published var focusTotal: Int = 0
 
+  var isPreview = false
   var onSegmentHover: ((String?, CGRect) -> Void)?
   var onPanelHover: ((Bool) -> Void)?
 
   func reload() {
     let cfg = Services.shared.config
     let now = nowClock()
-    let eff = Services.shared.currentEffectiveSegments
-    let state = buildWidgetState(segments: eff, now: now, scope: cfg.presentation.scope)
-    viewMode = cfg.presentation.view
-    edge = cfg.presentation.edge
-    flushWithEdge = cfg.presentation.flushWithEdge
-    allDay = cfg.presentation.scope == .allDay
+    let plan = Services.shared.plan(for: now)
+    apply(presentation: cfg.presentation, segments: plan.segments, now: now)
     muted = cfg.notifications.muted
-    barBackground = cfg.presentation.barBackground
+  }
+
+  func apply(presentation: PresentationSettings, segments: [Segment], now: WallClock) {
+    let state = buildWidgetState(segments: segments, now: now, scope: presentation.scope)
+    viewMode = presentation.view
+    edge = presentation.edge
+    flushWithEdge = presentation.flushWithEdge
+    allDay = presentation.scope == .allDay
+    style = presentation.style
     clock = now
-    effectiveSegments = eff
+    effectiveSegments = segments
     visibleSegments = state.visibleSegments
     snapshot = state.snapshot
     focusCompleted = state.focusCompleted
     focusTotal = state.focusTotal
   }
 
-  var activeAccentColor: Color {
-    if let cur = snapshot.current {
-      return WidgetPalette.kindColor(cur.kind)
-    }
-    return .accentColor
+  func accentColor(highContrast: Bool) -> Color {
+    WidgetPalette.configuredColor(snapshot.current?.kind ?? .focus, colors: style.colors,
+                                  highContrast: highContrast)
   }
 }
 
@@ -275,19 +304,21 @@ struct OverlayRootView: View {
 
 struct FloatingBarView: View {
   @ObservedObject var model: OverlayStateModel
+  @Environment(\.colorSchemeContrast) private var contrast
 
   private var isVertical: Bool { model.edge.isSide }
+  private var colors: WidgetColors { contrast == .increased ? WidgetColors() : model.style.colors }
 
   var body: some View {
-    let radius: CGFloat = (isVertical ? 34.0 : 32.0) / 2.0
+    let radius = model.style.barCorner(vertical: isVertical)
     let dockShape = DockRoundedShape(
       radius: radius,
       edge: model.edge,
       flush: model.flushWithEdge
     )
 
-    let customColor = WidgetPalette.color(fromHex: model.barBackground)
-    let customDark = WidgetPalette.isDarkHex(model.barBackground)
+    let customColor = WidgetPalette.color(fromHex: colors[.barBackground])
+    let ink = WidgetPalette.ink(colors, background: .barBackground)
     let glassRadius = model.flushWithEdge ? min(11.0, radius) : radius
     let customShape: AnyShape = LiquidGlassCapabilities.isAvailable
       ? AnyShape(RoundedRectangle(cornerRadius: glassRadius, style: .continuous))
@@ -300,22 +331,20 @@ struct FloatingBarView: View {
             .fill(customColor)
             .overlay(
               customShape.stroke(
-                (customDark ? Color.white : Color.black).opacity(0.22),
+                ink.opacity(0.22),
                 lineWidth: 1
               )
             )
         } else {
-          WidgetSurfaceBackground(shape: AnyShape(dockShape), accent: model.activeAccentColor)
+          WidgetSurfaceBackground(shape: AnyShape(dockShape),
+                                  accent: model.accentColor(highContrast: contrast == .increased),
+                                  drawsMaterial: model.isPreview)
         }
 
         if model.visibleSegments.isEmpty {
           Text(isVertical ? "无安排" : "今天暂无安排")
             .font(.system(size: isVertical ? 11 : 12, weight: .medium))
-            .foregroundStyle(
-              customColor != nil
-                ? (customDark ? Color.white.opacity(0.65) : Color.black.opacity(0.55))
-                : Color.secondary
-            )
+            .foregroundStyle(ink.opacity(0.8))
             .multilineTextAlignment(.center)
             .padding(4)
         } else {
@@ -327,11 +356,11 @@ struct FloatingBarView: View {
 
   @ViewBuilder
   private func segmentsContent(size: CGSize) -> some View {
-    let inset: CGFloat = 16
+    let inset: CGFloat = min(16, (isVertical ? size.height : size.width) / 5)
     let segments = model.visibleSegments
     let totalMinutes = max(1, segments.reduce(0) { $0 + max(1, $1.durationMinutes) })
     let contentLen = max(1.0, (isVertical ? size.height : size.width) - 2 * inset)
-    let gap = min(5.0, contentLen / max(1.0, 2.0 * CGFloat(segments.count)))
+    let gap = min(CGFloat(model.style.barGapDip), contentLen / max(1.0, 2.0 * CGFloat(segments.count)))
     let available = max(1.0, contentLen - gap * CGFloat(max(0, segments.count - 1)))
     let minLen = min(isVertical ? 4.0 : 6.0, available / max(1.0, 2.0 * CGFloat(segments.count)))
     let weighted = max(0.0, available - minLen * CGFloat(segments.count))
@@ -353,7 +382,11 @@ struct FloatingBarView: View {
           progress: progress,
           isCurrent: isCurrent,
           isHovered: isHovered,
-          onHover: { inside, rect in
+          variant: model.style.barStyle,
+          crossAxis: isVertical ? size.width : size.height,
+          color: WidgetPalette.configuredColor(segment.kind, colors: colors, highContrast: contrast == .increased),
+          track: WidgetPalette.color(fromHex: colors[.trackColor]),
+          onHover: model.isPreview ? nil : { inside, rect in
             model.onSegmentHover?(inside ? segment.id : nil, rect)
           }
         )
@@ -375,18 +408,26 @@ private struct SegmentBarPiece: View {
   let progress: Double
   let isCurrent: Bool
   let isHovered: Bool
-  let onHover: (Bool, CGRect) -> Void
+  let variant: WidgetStyle.BarStyle
+  let crossAxis: CGFloat
+  let color: Color
+  let track: Color?
+  let onHover: ((Bool, CGRect) -> Void)?
 
   var body: some View {
-    let baseThickness: CGFloat = (segment.kind == .shortBreak) ? 5.0 : 8.0
+    let normalThickness: CGFloat = switch variant {
+    case .classic: min(8, crossAxis / 3)
+    case .blocks: max(4, crossAxis - 12)
+    case .fineLine: 3
+    }
+    let baseThickness = segment.kind == .shortBreak ? normalThickness * 0.65 : normalThickness
     let thickness: CGFloat = isHovered ? (baseThickness + 1.5) : baseThickness
-    let radius = min(length, thickness) / 2.0
-    let color = WidgetPalette.kindColor(segment.kind)
+    let radius = min(min(length, thickness) / 2, variant == .blocks ? 4 : .infinity)
     let filled = max(0.0, min(length, length * CGFloat(progress)))
 
     ZStack(alignment: vertical ? .top : .leading) {
       RoundedRectangle(cornerRadius: radius, style: .continuous)
-        .fill(color.opacity(LiquidGlassCapabilities.isAvailable ? 0.24 : 0.20))
+        .fill(track ?? color.opacity(variant == .blocks ? 0.33 : 0.24))
         .overlay(
           RoundedRectangle(cornerRadius: radius, style: .continuous)
             .stroke(
@@ -400,7 +441,7 @@ private struct SegmentBarPiece: View {
         )
 
       if filled > 0.2 {
-        RoundedRectangle(cornerRadius: min(filled, thickness) / 2.0, style: .continuous)
+        RoundedRectangle(cornerRadius: min(filled / 2, radius), style: .continuous)
           .fill(color)
           .frame(
             width: vertical ? thickness : filled,
@@ -409,15 +450,15 @@ private struct SegmentBarPiece: View {
       }
     }
     .frame(
-      width: vertical ? 24.0 : length,
-      height: vertical ? length : 24.0
+      width: vertical ? crossAxis : length,
+      height: vertical ? length : crossAxis
     )
     .contentShape(Rectangle())
-    .background(
-      ActiveAlwaysHoverTracker { inside, rect in
-        onHover(inside, rect)
+    .background(alignment: .center) {
+      if let onHover {
+        ActiveAlwaysHoverTracker { inside, rect in onHover(inside, rect) }
       }
-    )
+    }
   }
 }
 
@@ -426,76 +467,79 @@ private struct SegmentBarPiece: View {
 struct FloatingRingView: View {
   @ObservedObject var model: OverlayStateModel
 
+  @Environment(\.colorSchemeContrast) private var contrast
+
   var body: some View {
     let readout = computeReadout()
-    let progress = (model.snapshot.current != nil) ? model.snapshot.progress : 0.0
-    let ringColor = model.activeAccentColor
+    let progress = model.snapshot.current == nil ? 0 : model.snapshot.progress
+    let ringColor = model.accentColor(highContrast: contrast == .increased)
+    let colors = contrast == .increased ? WidgetColors() : model.style.colors
+    let ink = WidgetPalette.ink(colors, background: .ringBackground)
+    let stroke = CGFloat(model.style.ringStrokeDip)
+    let square = model.style.ringStyle == .roundedSquare
 
-    ZStack {
-      WidgetSurfaceBackground(shape: AnyShape(Circle()), accent: ringColor)
-
-      if !LiquidGlassCapabilities.isAvailable {
-        Circle()
-          .inset(by: 3.5)
-          .stroke(Color.primary.opacity(0.10), lineWidth: 1)
-      }
-
-      Circle()
-        .inset(by: 13)
-        .stroke(Color.primary.opacity(LiquidGlassCapabilities.isAvailable ? 0.14 : 0.11), lineWidth: 6.5)
-
-      if progress > 0.001 {
-        Circle()
-          .inset(by: 13)
-          .trim(from: 0, to: CGFloat(min(1.0, max(0.0, progress))))
-          .stroke(
-            ringColor,
-            style: StrokeStyle(lineWidth: 6.5, lineCap: .round)
-          )
-          .rotationEffect(.degrees(-90))
-      }
-
-      VStack(spacing: 2) {
-        if !readout.label.isEmpty {
-          Text(readout.label)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+    GeometryReader { geometry in
+      let side = min(geometry.size.width, geometry.size.height)
+      let shape = square ? AnyShape(RoundedRectangle(cornerRadius: side * 0.23)) : AnyShape(Circle())
+      let path = WidgetRingPath(square: square)
+      ZStack {
+        if let background = WidgetPalette.color(fromHex: colors[.ringBackground]) {
+          shape.fill(background)
+        } else {
+          WidgetSurfaceBackground(shape: shape, accent: ringColor, drawsMaterial: model.isPreview)
         }
 
-        Text(readout.time)
-          .font(
-            .system(
-              size: readout.label.isEmpty ? 17 : (readout.time.count > 5 ? 25 : 30),
-              weight: .semibold,
-              design: .rounded
-            )
-          )
-          .monospacedDigit()
-          .foregroundStyle(.primary)
-          .shadow(color: Color.black.opacity(LiquidGlassCapabilities.isAvailable ? 0.10 : 0.0), radius: 1.5, y: 0.5)
-          .lineLimit(1)
-
-        if !readout.summary.isEmpty {
-          Text(readout.summary)
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .padding(.top, 2)
-        } else if model.muted {
-          Image(systemName: "bell.slash.fill")
-            .font(.system(size: 10))
-            .foregroundStyle(.secondary)
-            .padding(.top, 2)
+        if model.style.ringStyle == .instrument {
+          ForEach(0..<24, id: \.self) { tick in
+            Capsule()
+              .fill(ink.opacity(tick.isMultiple(of: 6) ? 0.75 : 0.30))
+              .frame(width: tick.isMultiple(of: 6) ? 1.6 : 0.9, height: 4)
+              .offset(y: -(side / 2 - 8))
+              .rotationEffect(.degrees(Double(tick) * 15))
+          }
         }
+
+        path.stroke(WidgetPalette.color(fromHex: colors[.trackColor]) ?? ink.opacity(0.16), lineWidth: stroke)
+          .padding(model.style.ringStyle == .instrument ? 20 : 14)
+        path.trim(from: 0, to: progress)
+          .stroke(ringColor, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+          .padding(model.style.ringStyle == .instrument ? 20 : 14)
+
+        VStack(spacing: 2) {
+          if !readout.label.isEmpty {
+            Text(readout.label)
+              .font(.system(size: max(9, side * 0.077), weight: .medium))
+              .foregroundStyle(ink.opacity(0.8))
+              .lineLimit(1)
+          }
+          Text(readout.time)
+            .font(.system(size: side * (readout.label.isEmpty ? 0.11 : 0.19), weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.58)
+
+          if !readout.summary.isEmpty {
+            Text(readout.summary)
+              .font(.system(size: max(9, side * 0.07)))
+              .foregroundStyle(ink.opacity(0.8))
+              .lineLimit(1)
+          } else if model.muted {
+            Image(systemName: "bell.slash.fill")
+              .font(.system(size: 10))
+              .foregroundStyle(ink.opacity(0.8))
+          }
+        }
+        .padding(.horizontal, side * 0.20)
       }
-      .padding(.horizontal, 18)
     }
-    .background(
-      ActiveAlwaysHoverTracker { inside, rect in
-        model.onSegmentHover?(inside ? readout.detailSegmentId : nil, rect)
+    .background {
+      if !model.isPreview {
+        ActiveAlwaysHoverTracker { inside, rect in
+          model.onSegmentHover?(inside ? readout.detailSegmentId : nil, rect)
+        }
       }
-    )
+    }
   }
 
   private struct RingReadout {
@@ -513,11 +557,18 @@ struct FloatingRingView: View {
     let snap = model.snapshot
 
     if let current = snap.current {
-      result.label = (current.kind == .focus)
-        ? "第 \(current.focusOrdinal) 节剩余"
-        : "\(Formatters.segmentKindLabel(current.kind))剩余"
-      let remaining = (current.end.totalMinutes - nowMinutes) * 60 - now.second
-      result.time = Formatters.remainingClock(remaining)
+      let title = current.kind == .focus ? "第 \(current.focusOrdinal) 节" : Formatters.segmentKindLabel(current.kind)
+      switch model.style.ringReadout {
+      case .remaining:
+        result.label = "\(title)剩余"
+        result.time = Formatters.remainingClock(current.end.totalMinutes * 60 - now.secondsSinceMidnight)
+      case .progress:
+        result.label = "\(title)进度"
+        result.time = Formatters.percent(snap.progress)
+      case .endTime:
+        result.label = "\(title)结束"
+        result.time = Formatters.clock(current.end)
+      }
       result.detailSegmentId = current.id
     } else if let next = snap.next {
       let started = plan.contains { $0.start.totalMinutes <= nowMinutes }
@@ -535,10 +586,39 @@ struct FloatingRingView: View {
   }
 }
 
+private struct WidgetRingPath: Shape {
+  let square: Bool
+
+  func path(in rect: CGRect) -> Path {
+    if !square {
+      var path = Path()
+      path.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: min(rect.width, rect.height) / 2,
+                  startAngle: .degrees(-90), endAngle: .degrees(270), clockwise: false)
+      return path
+    }
+    let radius = min(rect.width, rect.height) * 0.23
+    let corners = [
+      CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY),
+      CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.minY),
+    ]
+    var path = Path()
+    let top = CGPoint(x: rect.midX, y: rect.minY)
+    path.move(to: top)
+    for (index, corner) in corners.enumerated() {
+      let next = corners[(index + 1) % corners.count]
+      path.addArc(tangent1End: corner, tangent2End: next, radius: radius)
+    }
+    path.addLine(to: top)
+    path.closeSubpath()
+    return path
+  }
+}
+
 // MARK: - 贴边自动收起进度把手
 
 struct CollapsedHandleView: View {
   @ObservedObject var model: OverlayStateModel
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     let isSide = model.edge.isSide
@@ -546,7 +626,8 @@ struct CollapsedHandleView: View {
     let trackThickness: CGFloat = 4
     let progress = (model.snapshot.current != nil) ? model.snapshot.progress : 0.0
     let filled = trackLength * CGFloat(max(0.0, min(1.0, progress)))
-    let fillColor = model.activeAccentColor
+    let fillColor = model.accentColor(highContrast: contrast == .increased)
+    let trackColor = contrast == .increased ? nil : WidgetPalette.color(fromHex: model.style.colors[.trackColor])
     let shape = DockRoundedShape(
       radius: 6,
       edge: model.edge,
@@ -555,11 +636,11 @@ struct CollapsedHandleView: View {
     )
 
     ZStack {
-      WidgetSurfaceBackground(shape: AnyShape(shape), accent: fillColor)
+      WidgetSurfaceBackground(shape: AnyShape(shape), accent: fillColor, drawsMaterial: model.isPreview)
 
       ZStack(alignment: isSide ? .top : .leading) {
         Capsule()
-          .fill(Color.primary.opacity(0.22))
+          .fill(trackColor ?? Color.primary.opacity(0.22))
           .frame(
             width: isSide ? trackThickness : trackLength,
             height: isSide ? trackLength : trackThickness
@@ -669,159 +750,158 @@ struct HoverDetailCardView: View {
 // MARK: - 屏幕四边顺时针进度环绘制视图（支持“按时段分色”与“跟随当前时段”两种配色）
 
 struct ScreenEdgePerimeterView: View {
-  var segments: [Segment] = []
-  var now: WallClock = nowClock()
-  var scope: PresentationSettings.ScopeMode = .allDay
-  var colorMode: PresentationSettings.ScreenEdgeColors = .schedule
-  var progress: Double
-  var thickness: CGFloat
-  var color: Color
+  let presentation: PresentationSettings
+  let segments: [Segment]
+  let now: WallClock
+  let progress: Double
+  var scale: CGFloat = 1
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
-    Canvas { context, size in
-      let w = size.width
-      let h = size.height
-      let t = min(thickness, min(w, h) / 3.0)
-      guard w > 4 && h > 4 && t >= 1 else { return }
+    let style = presentation.style
+    let highContrast = contrast == .increased
+    let colors = highContrast ? WidgetColors() : style.colors
+    let schedule = presentation.scope == .allDay && style.screenEdgeColors == .schedule
+      ? buildScreenEdgeRuns(segments: segments, now: now) : []
+    let stops = style.screenEdgeGradient && !highContrast
+      ? WidgetPalette.screenEdgeColorStops(runs: schedule, colors: colors) : []
+    let current = evaluate(segments, now: now).current?.kind ?? .focus
+    let track = WidgetPalette.color(fromHex: colors[.trackColor]) ?? Color.primary.opacity(0.26)
+    let accent = WidgetPalette.configuredColor(current, colors: colors, highContrast: highContrast)
 
-      // 全天分色模式：沿四边顺时针按真实时段时长分色，并在相邻交界处平滑过渡。
-      if scope == .allDay && colorMode == .schedule {
-        let runs = buildScreenEdgeRuns(segments: segments, now: now)
-        if !runs.isEmpty {
-          drawScheduleBorder(context: &context, width: w, height: h, thickness: t, runs: runs)
-          return
+    Canvas { context, size in
+      let edge = min(size.width, size.height)
+      let thickness = min(max(1.2, CGFloat(style.screenEdgeThickness) * scale), edge / 6)
+      let inset = min(CGFloat(style.screenEdgeInsetDip) * scale, edge / 4)
+      guard edge > 4, thickness > 0 else { return }
+
+      func draw(_ context: GraphicsContext, inset: CGFloat, thickness: CGFloat, highlight: Bool) {
+        let rail = BorderRail(size: size, inset: inset, thickness: thickness)
+        let lengths = rail.lengths
+        let total = lengths.reduce(0, +)
+        guard total > 0 else { return }
+        if schedule.isEmpty {
+          rail.fill(context, color: track)
+          let completed = [ScreenEdgeRun(begin: 0, end: progress, kind: current, elapsed: true)]
+          rail.fill(context, runs: completed) { _, _ in accent }
+        } else if !stops.isEmpty {
+          rail.fill(context, stops: stops)
+        } else {
+          rail.fill(context, runs: schedule) { kind, elapsed in
+            guard let kind else { return track.opacity(elapsed ? 0.95 : 0.6) }
+            return WidgetPalette.configuredColor(kind, colors: colors, highContrast: highContrast)
+              .opacity(elapsed ? 1 : 0.44)
+          }
+        }
+
+        if highlight && style.screenEdgeHighlight && progress > 0 && progress < 1 {
+          let point = rail.point(at: progress)
+          let marker = CGRect(x: point.x - thickness / 2, y: point.y - thickness / 2,
+                              width: thickness, height: thickness)
+          context.fill(Path(ellipseIn: marker), with: .color(.white.opacity(highContrast ? 0.85 : 0.6)))
         }
       }
 
-      // 单色进度模式（当前时段 / 跟随当前时段 / 空日程底轨）
-      let trackColor = Color(.sRGB, red: 100.0 / 255.0, green: 117.0 / 255.0, blue: 137.0 / 255.0, opacity: 172.0 / 255.0)
-      var outer = Path()
-      outer.addRect(CGRect(x: 0, y: 0, width: w, height: h))
-      outer.addRect(CGRect(x: t, y: t, width: w - 2 * t, height: h - 2 * t))
-      context.fill(outer, with: .color(trackColor), style: FillStyle(eoFill: true))
-
-      let clamped = max(0.0, min(1.0, progress))
-      guard clamped > 0.0005 else { return }
-
-      let half = t / 2.0
-      let minX = half
-      let maxX = w - half
-      let minY = half
-      let maxY = h - half
-      let topLen = max(0, maxX - minX)
-      let rightLen = max(0, maxY - minY)
-      let bottomLen = topLen
-      let leftLen = rightLen
-      let perimeter = topLen + rightLen + bottomLen + leftLen
-      guard perimeter > 0 else { return }
-
-      var remaining = perimeter * CGFloat(clamped)
-      var progressPath = Path()
-      progressPath.move(to: CGPoint(x: minX, y: minY))
-
-      let segTop = min(remaining, topLen)
-      progressPath.addLine(to: CGPoint(x: minX + segTop, y: minY))
-      remaining -= segTop
-
-      if remaining > 0 {
-        let segRight = min(remaining, rightLen)
-        progressPath.addLine(to: CGPoint(x: maxX, y: minY + segRight))
-        remaining -= segRight
+      switch style.screenEdgeStyle {
+      case .solid:
+        draw(context, inset: inset, thickness: thickness, highlight: true)
+      case .doubleRail:
+        let line = thickness * 0.36
+        draw(context, inset: inset, thickness: line, highlight: true)
+        draw(context, inset: inset + thickness - line, thickness: line, highlight: false)
+      case .softLine:
+        if !highContrast {
+          var glow = context
+          glow.opacity = 0.64
+          glow.addFilter(.blur(radius: thickness * 0.32))
+          draw(glow, inset: inset, thickness: thickness, highlight: false)
+        }
+        draw(context, inset: inset + thickness * 0.22, thickness: thickness * 0.56, highlight: true)
       }
-
-      if remaining > 0 {
-        let segBottom = min(remaining, bottomLen)
-        progressPath.addLine(to: CGPoint(x: maxX - segBottom, y: maxY))
-        remaining -= segBottom
-      }
-
-      if remaining > 0 {
-        let segLeft = min(remaining, leftLen)
-        progressPath.addLine(to: CGPoint(x: minX, y: maxY - segLeft))
-      }
-
-      context.stroke(
-        progressPath,
-        with: .color(color),
-        style: StrokeStyle(lineWidth: t, lineCap: .round, lineJoin: .miter)
-      )
     }
     .allowsHitTesting(false)
   }
+}
 
-  private func drawScheduleBorder(
-    context: inout GraphicsContext,
-    width w: CGFloat,
-    height h: CGFloat,
-    thickness t: CGFloat,
-    runs: [ScreenEdgeRun]
-  ) {
-    let lengths: [Double] = [
-      Double(w),
-      Double(max(0, h - t)),
-      Double(max(0, w - t)),
-      Double(max(0, h - 2 * t)),
+// Non-overlapping rectangles keep translucent corners from accumulating opacity.
+private struct BorderRail {
+  let rects: [CGRect]
+  let lengths: [Double]
+
+  init(size: CGSize, inset: CGFloat, thickness: CGFloat) {
+    let w = max(0, size.width - inset * 2)
+    let h = max(0, size.height - inset * 2)
+    let t = min(thickness, min(w, h) / 3)
+    rects = [
+      CGRect(x: inset, y: inset, width: w, height: t),
+      CGRect(x: inset + w - t, y: inset + t, width: t, height: h - t),
+      CGRect(x: inset, y: inset + h - t, width: w - t, height: t),
+      CGRect(x: inset, y: inset + t, width: t, height: h - 2 * t),
     ]
-    let perimeter = lengths.reduce(0.0, +)
-    guard perimeter > 0 else { return }
+    lengths = rects.enumerated().map { $0.offset.isMultiple(of: 2) ? $0.element.width : $0.element.height }
+  }
 
-    let stops = WidgetPalette.screenEdgeColorStops(runs: runs)
-    guard !stops.isEmpty else { return }
+  func fill(_ context: GraphicsContext, color: Color) {
+    var path = Path()
+    rects.forEach { path.addRect($0) }
+    context.fill(path, with: .color(color))
+  }
 
-    // 四条互不重叠的边：左上角出发顺时针（上、右、下、左），避免半透明转角双重叠加。
-    let rects: [CGRect] = [
-      CGRect(x: 0, y: 0, width: w, height: t),
-      CGRect(x: w - t, y: t, width: t, height: max(0, h - t)),
-      CGRect(x: 0, y: h - t, width: max(0, w - t), height: t),
-      CGRect(x: 0, y: t, width: t, height: max(0, h - 2 * t)),
-    ]
-
-    var sideStart = 0.0
-    for side in 0..<4 {
-      let sideLen = lengths[side]
-      let rect = rects[side]
-      guard sideLen > 0 && rect.width > 0 && rect.height > 0 else {
-        sideStart += sideLen
-        continue
+  func fill(_ context: GraphicsContext, runs: [ScreenEdgeRun], color: (SegmentKind?, Bool) -> Color) {
+    for piece in projectScreenEdgeRuns(runs, lengths: lengths) {
+      let rect = rects[piece.side]
+      let length = piece.end - piece.begin
+      guard length > 0 else { continue }
+      let portion: CGRect
+      switch piece.side {
+      case 0: portion = CGRect(x: rect.minX + piece.begin, y: rect.minY, width: length, height: rect.height)
+      case 1: portion = CGRect(x: rect.minX, y: rect.minY + piece.begin, width: rect.width, height: length)
+      case 2: portion = CGRect(x: rect.maxX - piece.end, y: rect.minY, width: length, height: rect.height)
+      default: portion = CGRect(x: rect.minX, y: rect.maxY - piece.end, width: rect.width, height: length)
       }
+      context.fill(Path(portion), with: .color(color(piece.kind, piece.elapsed)))
+    }
+  }
 
-      let begin = sideStart / perimeter
-      let end = (sideStart + sideLen) / perimeter
-      let span = end - begin
-
-      var gradStops: [Gradient.Stop] = [
-        Gradient.Stop(color: WidgetPalette.screenEdgeColorAt(stops: stops, position: begin), location: 0.0)
+  func fill(_ context: GraphicsContext, stops: [ScreenEdgeColorStop]) {
+    let perimeter = lengths.reduce(0, +)
+    var distance = 0.0
+    for (side, length) in lengths.enumerated() {
+      defer { distance += length }
+      guard length > 0 else { continue }
+      let begin = distance / perimeter
+      let end = (distance + length) / perimeter
+      let inner = stops.filter { $0.position > begin && $0.position < end }
+      let gradient = [
+        Gradient.Stop(color: WidgetPalette.screenEdgeColorAt(stops: stops, position: begin), location: 0),
+      ] + inner.map {
+        Gradient.Stop(color: $0.rgba.swiftUIColor, location: ($0.position - begin) / (end - begin))
+      } + [
+        Gradient.Stop(color: WidgetPalette.screenEdgeColorAt(stops: stops, position: end), location: 1),
       ]
-      for stop in stops where stop.position > begin && stop.position < end {
-        let loc = (stop.position - begin) / span
-        gradStops.append(Gradient.Stop(color: stop.rgba.swiftUIColor, location: loc))
-      }
-      gradStops.append(
-        Gradient.Stop(color: WidgetPalette.screenEdgeColorAt(stops: stops, position: end), location: 1.0)
-      )
+      context.fill(Path(rects[side]), with: .linearGradient(
+        Gradient(stops: gradient), startPoint: point(side: side, distance: 0),
+        endPoint: point(side: side, distance: length)
+      ))
+    }
+  }
 
-      let startPoint: CGPoint
-      let endPoint: CGPoint
-      switch side {
-      case 0:
-        startPoint = CGPoint(x: rect.minX, y: rect.midY)
-        endPoint = CGPoint(x: rect.maxX, y: rect.midY)
-      case 1:
-        startPoint = CGPoint(x: rect.midX, y: rect.minY)
-        endPoint = CGPoint(x: rect.midX, y: rect.maxY)
-      case 2:
-        startPoint = CGPoint(x: rect.maxX, y: rect.midY)
-        endPoint = CGPoint(x: rect.minX, y: rect.midY)
-      default:
-        startPoint = CGPoint(x: rect.midX, y: rect.maxY)
-        endPoint = CGPoint(x: rect.midX, y: rect.minY)
-      }
+  func point(at fraction: Double) -> CGPoint {
+    var remaining = lengths.reduce(0, +) * fraction
+    for (index, length) in lengths.enumerated() {
+      if remaining <= length { return point(side: index, distance: remaining) }
+      remaining -= length
+    }
+    return point(side: 0, distance: 0)
+  }
 
-      context.fill(
-        Path(rect),
-        with: .linearGradient(Gradient(stops: gradStops), startPoint: startPoint, endPoint: endPoint)
-      )
-      sideStart += sideLen
+  private func point(side: Int, distance: Double) -> CGPoint {
+    let rect = rects[side]
+    switch side {
+    case 0: return CGPoint(x: rect.minX + distance, y: rect.midY)
+    case 1: return CGPoint(x: rect.midX, y: rect.minY + distance)
+    case 2: return CGPoint(x: rect.maxX - distance, y: rect.midY)
+    default: return CGPoint(x: rect.midX, y: rect.maxY - distance)
     }
   }
 }

@@ -48,9 +48,6 @@ private final class NonActivatingPanel: NSPanel {
 final class OverlayController {
   private static let barWidth: CGFloat = 680
   private static let barHeight: CGFloat = 32
-  private static let sideBarThickness: CGFloat = 34
-  private static let sideBarLength: CGFloat = 420
-  private static let ringDiameter: CGFloat = 156
   private static let snapInset: CGFloat = 12
   private static let handleLength: CGFloat = 84
   private static let handleThickness: CGFloat = 12
@@ -238,6 +235,7 @@ final class OverlayController {
     }
 
     startTimer()
+    mainPanel?.allowFullScreenFrame = pres.usesFullDisplay
     let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     let prevView = displayedView
     let prevEdge = displayedEdge
@@ -474,7 +472,7 @@ final class OverlayController {
        let targetScreen = DisplayCatalog.findScreen(id: pres.monitorId) {
       let currentScreenId = panel.screen.map { DisplayCatalog.screenIdentifier($0) }
       let targetScreenId = DisplayCatalog.screenIdentifier(targetScreen)
-      if currentScreenId != targetScreenId || !panel.frame.intersects(targetScreen.visibleFrame) {
+      if currentScreenId != targetScreenId || !panel.frame.intersects(DisplayCatalog.widgetFrame(targetScreen, presentation: pres)) {
         hideDetail()
         let rect = computeLayoutRect(presentation: pres, collapsed: edgeCollapsed)
         commitMainPanelGeometry(panel: panel, targetFrame: rect, presentation: pres, collapsed: edgeCollapsed)
@@ -514,18 +512,21 @@ final class OverlayController {
   ) {
     let minSide = min(targetFrame.width, targetFrame.height)
     let cornerRadius: CGFloat
-    if collapsed || presentation.view == .ring {
+    if collapsed {
       cornerRadius = minSide / 2.0
-    } else if presentation.flushWithEdge {
-      cornerRadius = min(11.0, minSide / 2.0)
+    } else if presentation.view == .ring {
+      cornerRadius = minSide * (presentation.style.ringStyle == .roundedSquare ? 0.23 : 0.5)
     } else {
-      cornerRadius = minSide / 2.0
+      let radius = presentation.style.barCorner(vertical: presentation.edge.isSide)
+      cornerRadius = min(minSide / 2, presentation.flushWithEdge ? min(radius, 11) : radius)
     }
 
     let isClear = (presentation.glassStyle == .clear)
-    let hasCustomBarBg = (presentation.view == .bar && !collapsed && !presentation.barBackground.isEmpty)
-    let tint: NSColor? = if !isClear && !hasCustomBarBg, let current = Services.shared.snapshot.current {
-      WidgetPalette.kindNSColor(current.kind).withAlphaComponent(0.06)
+    let colors = presentation.style.colors
+    let background = colors[presentation.view == .ring ? .ringBackground : .barBackground]
+    let tint: NSColor? = if !isClear && (collapsed || background.isEmpty), let current = Services.shared.snapshot.current {
+      (WidgetPalette.nsColor(fromHex: WidgetPalette.kindHex(current.kind, colors: colors))
+        ?? WidgetPalette.kindNSColor(current.kind)).withAlphaComponent(0.06)
     } else {
       nil
     }
@@ -558,7 +559,7 @@ final class OverlayController {
     }
     // 屏幕边框沿目标显示器完整四边（screen.frame）贴合绘制，包含菜单栏与 Dock 边缘区域；
     // 面板采用官方 .statusBar 层级并完全穿透鼠标点击，不阻挡菜单栏、Dock 或下拉菜单交互。
-    let fullFrame = screen.frame
+    let fullFrame = DisplayCatalog.widgetFrame(screen, presentation: pres)
     guard fullFrame.width > 10 && fullFrame.height > 10 else {
       screenEdgePanel?.orderOut(nil)
       return
@@ -567,20 +568,11 @@ final class OverlayController {
     let now = nowClock()
     let plan = Services.shared.plan(for: now)
     let state = buildWidgetState(segments: plan.segments, now: now, scope: pres.scope)
-    let color: Color = if let current = state.snapshot.current {
-      WidgetPalette.kindColor(current.kind)
-    } else {
-      .accentColor
-    }
-
     let rootView = ScreenEdgePerimeterView(
+      presentation: pres,
       segments: plan.segments,
       now: now,
-      scope: pres.scope,
-      colorMode: pres.screenEdgeColors,
-      progress: state.edgeProgress,
-      thickness: CGFloat(pres.screenEdgeThickness),
-      color: color
+      progress: state.edgeProgress
     )
 
     if screenEdgePanel == nil {
@@ -610,6 +602,7 @@ final class OverlayController {
     }
 
     if let sPanel = screenEdgePanel {
+      sPanel.level = pres.usesFullDisplay ? .statusBar : .floating
       if sPanel.frame != fullFrame {
         sPanel.setFrame(fullFrame, display: true)
       }
@@ -862,7 +855,8 @@ final class OverlayController {
       queueEdgeCollapse()
       return
     }
-    let work = screen.visibleFrame
+    let saved = Services.shared.config.presentation
+    let work = DisplayCatalog.widgetFrame(screen, presentation: saved)
 
     // 计算距离可用工作区四条边的最近距离（AppKit：minY=底边，maxY=顶边）
     var targetEdge: PresentationSettings.Edge = .bottom
@@ -883,7 +877,7 @@ final class OverlayController {
       targetEdge = .right
     }
 
-    var pres = Services.shared.config.presentation
+    var pres = saved
     pres.edge = targetEdge
     pres.monitorId = DisplayCatalog.screenIdentifier(screen)
 
@@ -916,21 +910,21 @@ final class OverlayController {
     guard let screen = DisplayCatalog.findScreen(id: presentation.monitorId) else {
       return NSRect(x: 0, y: 0, width: Self.barWidth, height: Self.barHeight)
     }
-    let work = screen.visibleFrame
+    let work = DisplayCatalog.widgetFrame(screen, presentation: presentation)
     let isRing = (presentation.view == .ring)
     let isSide = presentation.edge.isSide
     let barLength = CGFloat(presentation.effectiveBarLength)
 
     var width: CGFloat = barLength
-    var height: CGFloat = Self.barHeight
+    let barThickness = CGFloat(presentation.style.barThickness(vertical: isSide))
+    var height: CGFloat = barThickness
 
     if isRing {
-      width = Self.ringDiameter
-      height = Self.ringDiameter
+      width = CGFloat(presentation.style.ringDiameterDip)
+      height = width
     } else if isSide {
-      width = Self.sideBarThickness
-      let avail = max(80.0, work.height - 2 * Self.snapInset)
-      height = min(barLength, avail)
+      width = barThickness
+      height = barLength
     }
 
     width = min(width, work.width)

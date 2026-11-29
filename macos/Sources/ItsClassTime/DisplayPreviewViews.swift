@@ -101,12 +101,6 @@ struct DisplayLivePreviewCard: View {
 
   var body: some View {
     let state = buildWidgetState(segments: segments, now: now, scope: presentation.scope)
-    let activeColor: Color = if let cur = state.snapshot.current {
-      WidgetPalette.kindColor(cur.kind)
-    } else {
-      .accentColor
-    }
-
     VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text("实时预览")
@@ -126,8 +120,7 @@ struct DisplayLivePreviewCard: View {
           segments: segments,
           state: state,
           now: now,
-          hovered: hovered,
-          accent: activeColor
+          hovered: hovered
         )
         .frame(maxWidth: .infinity)
         .frame(height: 112)
@@ -146,8 +139,7 @@ struct DisplayLivePreviewCard: View {
           segments: segments,
           state: state,
           now: now,
-          hovered: hovered,
-          accent: activeColor
+          hovered: hovered
         )
         .frame(width: 214, height: 112)
       }
@@ -189,194 +181,78 @@ private struct LiveComponentDetailPreview: View {
   let state: WidgetState
   let now: WallClock
   let hovered: Bool
-  let accent: Color
 
   var body: some View {
-    let side = presentation.edge.isSide
-    let expanded = hovered && presentation.autoHideAtEdge
-
-    ZStack {
-      if !presentation.visible {
+    GeometryReader { geometry in
+      if presentation.visible {
+        if presentation.view == .screenEdge {
+          ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
+                                  progress: state.edgeProgress, scale: 0.55)
+            .padding(8)
+        } else {
+          ScaledWidgetPreview(presentation: presentation, segments: segments, now: now,
+                              collapsed: presentation.autoHideAtEdge && !hovered,
+                              available: CGSize(width: max(1, geometry.size.width - 20), height: 96))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      } else {
         Text("桌面组件已隐藏")
-          .font(.system(size: 13.5, weight: .medium))
+          .font(.callout)
           .foregroundStyle(.secondary)
-      } else if presentation.view != .screenEdge && presentation.autoHideAtEdge && !expanded {
-        // 收起把手近景
-        let progress = state.snapshot.current != nil ? state.snapshot.progress : 0.0
-        ZStack {
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Color(nsColor: .controlBackgroundColor))
-            .overlay(
-              RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
-            )
-            .frame(width: side ? 12 : 84, height: side ? 84 : 12)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+  }
+}
 
-          ZStack(alignment: side ? .top : .leading) {
-            Capsule()
-              .fill(Color.primary.opacity(0.16))
-              .frame(width: side ? 4 : 64, height: side ? 64 : 4)
-            if progress > 0.005 {
-              Capsule()
-                .fill(accent)
-                .frame(
-                  width: side ? 4 : max(4, 64 * CGFloat(progress)),
-                  height: side ? max(4, 64 * CGFloat(progress)) : 4
-                )
-            }
+private struct ScaledWidgetPreview: View {
+  let presentation: PresentationSettings
+  let segments: [Segment]
+  let now: WallClock
+  let collapsed: Bool
+  let available: CGSize
+
+  var designSize: CGSize {
+    let side = presentation.edge.isSide
+    if collapsed { return side ? CGSize(width: 12, height: 84) : CGSize(width: 84, height: 12) }
+    if presentation.view == .ring {
+      let diameter = CGFloat(presentation.style.ringDiameterDip)
+      return CGSize(width: diameter, height: diameter)
+    }
+    let length = CGFloat(presentation.effectiveBarLength)
+    let thickness = CGFloat(presentation.style.barThickness(vertical: side))
+    return side ? CGSize(width: thickness, height: length) : CGSize(width: length, height: thickness)
+  }
+
+  private var scale: CGFloat {
+    min(1, available.width / designSize.width, available.height / designSize.height)
+  }
+
+  var renderedSize: CGSize {
+    CGSize(width: designSize.width * scale, height: designSize.height * scale)
+  }
+
+  var body: some View {
+    let model = OverlayStateModel()
+    model.isPreview = true
+    model.apply(presentation: presentation, segments: segments, now: now)
+    model.collapsed = collapsed
+    return Color.clear
+      .frame(width: renderedSize.width, height: renderedSize.height)
+      .overlay {
+        Group {
+          if collapsed {
+            CollapsedHandleView(model: model)
+          } else if presentation.view == .ring {
+            FloatingRingView(model: model)
+          } else {
+            FloatingBarView(model: model)
           }
         }
-      } else if presentation.view == .screenEdge {
-        ScreenEdgePerimeterView(
-          segments: segments,
-          now: now,
-          scope: presentation.scope,
-          colorMode: presentation.screenEdgeColors,
-          progress: state.edgeProgress,
-          thickness: max(2.5, min(10.0, CGFloat(presentation.screenEdgeThickness) * 0.45)),
-          color: accent
-        )
-        .padding(.horizontal, 28)
-        .padding(.vertical, 12)
-      } else if presentation.view == .bar {
-        barDetailView(side: side)
-      } else {
-        ringDetailView()
+        .frame(width: designSize.width, height: designSize.height)
+        .scaleEffect(scale)
+        .accessibilityHidden(true)
       }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .clipped()
-  }
-
-  @ViewBuilder
-  private func barDetailView(side: Bool) -> some View {
-    let fraction = min(1.0, max(0.0, Double(presentation.effectiveBarLength - 240) / 1360.0))
-    let barLength: CGFloat = side ? CGFloat(48 + 48 * fraction) : CGFloat(126 + 210 * fraction)
-    let barWidth: CGFloat = side ? 30 : barLength
-    let barHeight: CGFloat = side ? barLength : 28
-    let shape = DockRoundedShape(
-      radius: min(barWidth, barHeight) / 2.0,
-      edge: presentation.edge,
-      flush: presentation.flushWithEdge
-    )
-    let customBg = WidgetPalette.color(fromHex: presentation.barBackground)
-    let customDark = WidgetPalette.isDarkHex(presentation.barBackground)
-
-    ZStack {
-      if let customBg {
-        shape
-          .fill(customBg)
-          .overlay(shape.stroke((customDark ? Color.white : Color.black).opacity(0.24), lineWidth: 1))
-      } else {
-        shape
-          .fill(Color(nsColor: .controlBackgroundColor).opacity(0.85))
-          .overlay(shape.stroke(Color.primary.opacity(0.16), lineWidth: 1))
-      }
-
-      if state.visibleSegments.isEmpty {
-        Text(side ? "无" : "今天暂无安排")
-          .font(.system(size: side ? 9 : 11, weight: .medium))
-          .foregroundStyle(
-            customBg != nil
-              ? (customDark ? Color.white.opacity(0.65) : Color.black.opacity(0.55))
-              : Color.secondary
-          )
-      } else {
-        let total = max(1, state.visibleSegments.reduce(0) { $0 + max(1, $1.durationMinutes) })
-        let inset: CGFloat = 12
-        let inner = max(12.0, barLength - 2 * inset)
-        let count = CGFloat(state.visibleSegments.count)
-        let gap = min(4.0, inner / (2.0 * count))
-        let avail = max(1.0, inner - gap * max(0, count - 1))
-        let minSpan = min(side ? 3.5 : 5.0, avail / (2.0 * count))
-        let weighted = max(0.0, avail - minSpan * count)
-
-        let layout = side
-          ? AnyLayout(VStackLayout(spacing: gap))
-          : AnyLayout(HStackLayout(spacing: gap))
-
-        layout {
-          ForEach(state.visibleSegments) { seg in
-            let span = minSpan + weighted * CGFloat(max(1, seg.durationMinutes)) / CGFloat(total)
-            let line: CGFloat = (seg.kind == .shortBreak) ? 4.5 : 7.0
-            let kindColor = WidgetPalette.kindColor(seg.kind)
-            let progress = widgetSegmentProgress(segment: seg, now: now, snapshot: state.snapshot)
-
-            ZStack(alignment: side ? .top : .leading) {
-              Capsule()
-                .fill(kindColor.opacity(0.22))
-                .frame(width: side ? line : span, height: side ? span : line)
-              if progress > 0.005 {
-                Capsule()
-                  .fill(kindColor)
-                  .frame(
-                    width: side ? line : max(line * 0.5, span * CGFloat(progress)),
-                    height: side ? max(line * 0.5, span * CGFloat(progress)) : line
-                  )
-              }
-            }
-          }
-        }
-      }
-    }
-    .frame(width: barWidth, height: barHeight)
-  }
-
-  @ViewBuilder
-  private func ringDetailView() -> some View {
-    let progress = state.snapshot.current != nil ? state.snapshot.progress : 0.0
-    let readout = computeRingReadout()
-
-    ZStack {
-      Circle()
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.9))
-        .overlay(Circle().stroke(Color.primary.opacity(0.14), lineWidth: 1))
-      Circle()
-        .inset(by: 7)
-        .stroke(Color.primary.opacity(0.12), lineWidth: 4.5)
-      if progress > 0.002 {
-        Circle()
-          .inset(by: 7)
-          .trim(from: 0, to: CGFloat(min(1.0, max(0.0, progress))))
-          .stroke(accent, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
-          .rotationEffect(.degrees(-90))
-      }
-      VStack(spacing: 1) {
-        if !readout.label.isEmpty {
-          Text(readout.label)
-            .font(.system(size: 8.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-        }
-        Text(readout.value)
-          .font(.system(size: readout.label.isEmpty ? 11.5 : 18, weight: .semibold, design: .rounded))
-          .monospacedDigit()
-          .foregroundStyle(.primary)
-          .lineLimit(1)
-        if presentation.scope == .allDay && state.focusTotal > 0 {
-          Text("今日 \(state.focusCompleted) / \(state.focusTotal) 节")
-            .font(.system(size: 8))
-            .foregroundStyle(.secondary)
-        }
-      }
-      .padding(.horizontal, 10)
-    }
-    .frame(width: 96, height: 96)
-  }
-
-  private func computeRingReadout() -> (label: String, value: String) {
-    if let cur = state.snapshot.current {
-      let lbl = (cur.kind == .focus)
-        ? "第 \(cur.focusOrdinal) 节剩余"
-        : "\(Formatters.segmentKindLabel(cur.kind))剩余"
-      let rem = (cur.end.totalMinutes - now.minutesSinceMidnight) * 60 - now.second
-      return (lbl, Formatters.remainingClock(rem))
-    }
-    if let nxt = state.snapshot.next {
-      let started = segments.contains { $0.start.totalMinutes <= now.minutesSinceMidnight }
-      return (started ? "空档 · 下一段" : "首段开始", Formatters.clock(nxt.start))
-    }
-    return ("", state.snapshot.hasSchedule ? "今日已结束" : "今天没有安排")
   }
 }
 
@@ -388,7 +264,6 @@ private struct LiveDesktopPositionPreview: View {
   let state: WidgetState
   let now: WallClock
   let hovered: Bool
-  let accent: Color
 
   private var menuBarMockLabel: String {
     switch presentation.menuBarDisplay {
@@ -468,8 +343,13 @@ private struct LiveDesktopPositionPreview: View {
               Text("已隐藏")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.75))
-            } else if presentation.view != .screenEdge {
-              positionedOverlay(in: geo.size)
+            } else if !presentation.usesFullDisplay {
+              if presentation.view == .screenEdge {
+                ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
+                                        progress: state.edgeProgress, scale: 0.35)
+              } else {
+                positionedOverlay(in: geo.size)
+              }
             }
           }
         }
@@ -488,16 +368,15 @@ private struct LiveDesktopPositionPreview: View {
         .background(Color.black.opacity(0.16))
       }
       .overlay {
-        if presentation.visible && presentation.view == .screenEdge {
-          ScreenEdgePerimeterView(
-            segments: segments,
-            now: now,
-            scope: presentation.scope,
-            colorMode: presentation.screenEdgeColors,
-            progress: state.edgeProgress,
-            thickness: max(2.0, CGFloat(presentation.screenEdgeThickness) * 0.35),
-            color: accent
-          )
+        if presentation.visible && presentation.usesFullDisplay {
+          GeometryReader { geometry in
+            if presentation.view == .screenEdge {
+              ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
+                                      progress: state.edgeProgress, scale: 0.35)
+            } else {
+              positionedOverlay(in: geometry.size)
+            }
+          }
         }
       }
       .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -505,86 +384,28 @@ private struct LiveDesktopPositionPreview: View {
     }
   }
 
-  @ViewBuilder
   private func positionedOverlay(in size: CGSize) -> some View {
     let side = presentation.edge.isSide
     let collapsed = presentation.autoHideAtEdge && !hovered
     let inset: CGFloat = (presentation.flushWithEdge || collapsed) ? 1 : 5
-    let fraction = min(1.0, max(0.0, Double(presentation.effectiveBarLength - 240) / 1360.0))
-
-    let widgetSize: CGSize = {
-      if collapsed {
-        return side ? CGSize(width: 5, height: 28) : CGSize(width: 28, height: 5)
-      }
-      if presentation.view == .ring {
-        return CGSize(width: 32, height: 32)
-      }
-      let len = side ? CGFloat(28 + 38 * fraction) : CGFloat(54 + 104 * fraction)
-      return side ? CGSize(width: 11, height: min(len, size.height - 2 * inset))
-                  : CGSize(width: min(len, size.width - 2 * inset), height: 11)
-    }()
-
-    let center: CGPoint = {
-      let halfW = widgetSize.width / 2
-      let halfH = widgetSize.height / 2
-      if side {
-        let x = (presentation.edge == .left) ? (inset + halfW) : (size.width - inset - halfW)
-        let mappedY = size.height / 2 - CGFloat(presentation.offsetY) * size.height / 900.0
-        let y = min(max(mappedY, inset + halfH), max(inset + halfH, size.height - inset - halfH))
-        return CGPoint(x: x, y: y)
-      } else {
-        let y = (presentation.edge == .top) ? (inset + halfH) : (size.height - inset - halfH)
-        let mappedX = size.width / 2 + CGFloat(presentation.offsetX) * size.width / 1440.0
-        let x = min(max(mappedX, inset + halfW), max(inset + halfW, size.width - inset - halfW))
-        return CGPoint(x: x, y: y)
-      }
-    }()
-
-    let barBg = WidgetPalette.color(fromHex: presentation.barBackground)
-
-    Group {
-      if collapsed {
-        Capsule()
-          .fill(accent)
-          .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 0.5))
-      } else if presentation.view == .ring {
-        ZStack {
-          Circle().fill(Color.white.opacity(0.26))
-          Circle().inset(by: 3).stroke(Color.white.opacity(0.22), lineWidth: 2.2)
-          Circle()
-            .inset(by: 3)
-            .trim(from: 0, to: CGFloat(state.snapshot.current != nil ? max(0.06, state.snapshot.progress) : 0))
-            .stroke(accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            .rotationEffect(.degrees(-90))
-        }
-      } else {
-        let shape = DockRoundedShape(
-          radius: min(widgetSize.width, widgetSize.height) / 2,
-          edge: presentation.edge,
-          flush: presentation.flushWithEdge,
-          edgeRadius: 2
-        )
-        ZStack {
-          shape
-            .fill(barBg ?? Color.white.opacity(0.28))
-            .overlay(shape.stroke(Color.white.opacity(0.45), lineWidth: 0.6))
-          if side {
-            VStack(spacing: 1.5) {
-              ForEach(state.visibleSegments.prefix(6)) { seg in
-                Capsule().fill(WidgetPalette.kindColor(seg.kind)).frame(width: 3, height: 4)
-              }
-            }
-          } else {
-            HStack(spacing: 1.5) {
-              ForEach(state.visibleSegments.prefix(8)) { seg in
-                Capsule().fill(WidgetPalette.kindColor(seg.kind)).frame(width: 6, height: 3)
-              }
-            }
-          }
-        }
-      }
+    let scale = min(size.width / 1_440, size.height / 900)
+    let preview = ScaledWidgetPreview(
+      presentation: presentation, segments: segments, now: now, collapsed: collapsed,
+      available: CGSize(width: max(1, size.width - inset * 2), height: max(1, size.height - inset * 2))
+    )
+    let target = CGSize(width: preview.designSize.width * scale, height: preview.designSize.height * scale)
+    let widget = ScaledWidgetPreview(presentation: presentation, segments: segments, now: now,
+                                     collapsed: collapsed, available: target)
+    let half = CGSize(width: widget.renderedSize.width / 2, height: widget.renderedSize.height / 2)
+    let x: CGFloat
+    let y: CGFloat
+    if side {
+      x = presentation.edge == .left ? inset + half.width : size.width - inset - half.width
+      y = min(max(size.height / 2 - CGFloat(presentation.offsetY) * scale, half.height), size.height - half.height)
+    } else {
+      x = min(max(size.width / 2 + CGFloat(presentation.offsetX) * scale, half.width), size.width - half.width)
+      y = presentation.edge == .top ? inset + half.height : size.height - inset - half.height
     }
-    .frame(width: widgetSize.width, height: widgetSize.height)
-    .position(center)
+    return widget.position(x: x, y: y)
   }
 }
