@@ -10,136 +10,119 @@ struct ComposedNotification: Equatable {
   var body: String
 }
 
-final class NotificationService: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+@MainActor
+final class NotificationService: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
   static let shared = NotificationService()
 
-  private var onActivate: (() -> Void)?
-  private var authorizationSummary: String = "正在检查权限…"
-  private var systemAuthorized: Bool = true
-  private let lock = NSLock()
+  enum Permission: Equatable {
+    case checking, notDetermined, denied, authorized, provisional, ephemeral, unavailable
 
-  var isRunningInAppBundle: Bool {
-    Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    init(_ status: UNAuthorizationStatus) {
+      switch status {
+      case .notDetermined: self = .notDetermined
+      case .denied: self = .denied
+      case .authorized: self = .authorized
+      case .provisional: self = .provisional
+      case .ephemeral: self = .ephemeral
+      @unknown default: self = .unavailable
+      }
+    }
+
+    var allowsDelivery: Bool {
+      self == .authorized || self == .provisional || self == .ephemeral
+    }
+
+    var label: String {
+      switch self {
+      case .checking: return "正在检查权限…"
+      case .notDetermined: return "尚未请求系统通知权限"
+      case .denied: return "系统已关闭本应用的通知（可在系统设置中开启）"
+      case .authorized: return "系统通知已允许"
+      case .provisional: return "系统通知已允许（静默投递）"
+      case .ephemeral: return "系统通知临时允许"
+      case .unavailable: return "当前无法使用 macOS 系统通知"
+      }
+    }
+  }
+
+  @Published private(set) var permission: Permission = .checking
+  private var onActivate: (() -> Void)?
+  private var authorizationTask: Task<Void, Never>?
+
+  private var center: UNUserNotificationCenter? {
+    guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
+      return nil
+    }
+    return .current()
   }
 
   func register(onActivate: @escaping () -> Void) {
     self.onActivate = onActivate
-    guard isRunningInAppBundle else {
-      setStatus("当前以解包命令行运行；打包为 ItsClassTime.app 后可调用 macOS 系统通知", authorized: false)
-      return
-    }
-    let center = UNUserNotificationCenter.current()
-    center.delegate = self
+    center?.delegate = self
     refreshAuthorizationStatus(requestIfNeeded: true)
   }
 
-  func refreshAuthorizationStatus(requestIfNeeded: Bool = false, completion: (() -> Void)? = nil) {
-    guard isRunningInAppBundle else {
-      setStatus("需通过 ItsClassTime.app 启动以使用系统通知", authorized: false)
-      completion?()
-      return
-    }
-    let center = UNUserNotificationCenter.current()
-    center.getNotificationSettings { [weak self] settings in
-      guard let self else { return }
-      switch settings.authorizationStatus {
-      case .authorized:
-        self.setStatus("系统通知已允许", authorized: true)
-        completion?()
-      case .provisional:
-        self.setStatus("系统通知已允许（静默投递）", authorized: true)
-        completion?()
-      case .ephemeral:
-        self.setStatus("系统通知临时允许", authorized: true)
-        completion?()
-      case .denied:
-        self.setStatus("系统已关闭本应用的通知（可在系统设置中开启）", authorized: false)
-        completion?()
-      case .notDetermined:
-        if requestIfNeeded {
-          center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            self.setStatus(
-              granted ? "系统通知已允许" : "通知权限未授予（可在系统设置中开启）",
-              authorized: granted
-            )
-            Services.shared.refresh()
-            completion?()
-          }
-        } else {
-          self.setStatus("尚未请求系统通知权限", authorized: false)
-          completion?()
-        }
-      @unknown default:
-        self.setStatus("系统通知状态未知", authorized: false)
-        completion?()
-      }
-    }
-  }
-
-  var permissionLabel: String {
-    lock.lock()
-    defer { lock.unlock() }
-    return authorizationSummary
-  }
-
-  var isSystemNotificationEnabled: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return systemAuthorized
-  }
-
-  private func setStatus(_ value: String, authorized: Bool) {
-    lock.lock()
-    authorizationSummary = value
-    systemAuthorized = authorized
-    lock.unlock()
-  }
-
-  func showBoundary(events: [BoundaryEvent]) {
-    let settings = Services.shared.config.notifications
-    guard let message = Self.compose(events: events, settings: settings) else { return }
-    deliverImmediate(title: message.title, body: message.body, completion: nil)
-  }
-
-  func sendTestNotification(completion: @escaping (Bool, String) -> Void) {
-    guard isRunningInAppBundle else {
-      completion(false, "发送失败：请运行打包后的 ItsClassTime.app（macOS 要求应用包身份投递系统通知）。")
-      return
-    }
-    let center = UNUserNotificationCenter.current()
-    center.getNotificationSettings { [weak self] settings in
-      guard let self else { return }
-      if settings.authorizationStatus == .notDetermined {
-        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-          self.refreshAuthorizationStatus()
-          if granted {
-            self.deliverImmediate(
-              title: "通知正常",
-              body: "到边界时，会像这样提醒你"
-            ) { ok, detail in
-              DispatchQueue.main.async { completion(ok, detail) }
-            }
-          } else {
-            DispatchQueue.main.async {
-              completion(false, "系统通知权限被拒绝，请在「系统设置 → 通知」中允许 It's Class Time!。")
-            }
-          }
-        }
+  func refreshAuthorizationStatus(requestIfNeeded: Bool = false) {
+    // An in-flight permission request may be showing the system prompt.
+    if !requestIfNeeded && authorizationTask != nil { return }
+    authorizationTask?.cancel()
+    authorizationTask = Task {
+      defer { if !Task.isCancelled { authorizationTask = nil } }
+      guard let center else {
+        permission = .unavailable
         return
       }
-      if settings.authorizationStatus == .denied {
-        self.setStatus("系统已关闭本应用的通知（可在系统设置中开启）", authorized: false)
-        DispatchQueue.main.async {
-          completion(false, "系统已关闭本应用的通知，请点击「打开系统通知设置」开启权限。")
-        }
-        return
+      var current = await authorization(in: center)
+      guard !Task.isCancelled else { return }
+      if current == .notDetermined && requestIfNeeded {
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        current = await authorization(in: center)
       }
-      self.deliverImmediate(
-        title: "通知正常",
-        body: "到边界时，会像这样提醒你"
-      ) { ok, detail in
-        DispatchQueue.main.async { completion(ok, detail) }
+      if !Task.isCancelled { permission = current }
+    }
+  }
+
+  func showBoundary(events: [BoundaryEvent], isCurrent: @escaping @MainActor () -> Bool) {
+    guard let center else { return }
+    Task {
+      let current = await authorization(in: center)
+      permission = current
+      guard current.allowsDelivery, isCurrent(),
+            let message = Self.compose(events: events, settings: Services.shared.config.notifications)
+      else { return }
+      do {
+        try await deliver(message, using: center)
+      } catch {
+        NSLog("ClassTime notification delivery failed: %@", error.localizedDescription)
       }
+    }
+  }
+
+  func sendTestNotification() async -> String {
+    guard let center else {
+      return "发送失败：请运行打包后的 ItsClassTime.app。"
+    }
+    var current = await authorization(in: center)
+    if current == .notDetermined {
+      do {
+        _ = try await center.requestAuthorization(options: [.alert, .sound])
+      } catch {
+        return "无法请求通知权限：\(error.localizedDescription)"
+      }
+      current = await authorization(in: center)
+    }
+    permission = current
+    guard current.allowsDelivery else {
+      return "未获得系统通知权限，请在「系统设置 → 通知」中允许 It's Class Time!。"
+    }
+    do {
+      try await deliver(
+        ComposedNotification(title: "通知正常", body: "到边界时，会像这样提醒你"),
+        using: center
+      )
+      return "已向 macOS 发送测试通知。"
+    } catch {
+      return "投递失败：\(error.localizedDescription)"
     }
   }
 
@@ -149,38 +132,21 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate, @un
     }
   }
 
-  private func deliverImmediate(
-    title: String,
-    body: String,
-    completion: ((Bool, String) -> Void)?
-  ) {
-    guard isRunningInAppBundle else {
-      completion?(false, "非 .app 运行环境无法调用系统通知。")
-      return
-    }
-    let content = UNMutableNotificationContent()
-    content.title = title
-    content.body = body
-    content.sound = .default
-
-    // trigger: nil -> 常驻进程即时投递，不创建未来计划队列。
-    let request = UNNotificationRequest(
-      identifier: "classtime.\(UUID().uuidString)",
-      content: content,
-      trigger: nil
-    )
-    UNUserNotificationCenter.current().add(request) { error in
-      if let error {
-        completion?(false, "投递失败：\(error.localizedDescription)")
-      } else {
-        completion?(true, "已请求 macOS 系统立即投递；专注模式或勿扰开启时由系统决定是否横幅弹出。")
-      }
-    }
+  private func authorization(in center: UNUserNotificationCenter) async -> Permission {
+    await Permission(center.notificationSettings().authorizationStatus)
   }
 
-  // MARK: - UNUserNotificationCenterDelegate
+  private func deliver(_ message: ComposedNotification, using center: UNUserNotificationCenter) async throws {
+    let content = UNMutableNotificationContent()
+    content.title = message.title
+    content.body = message.body
+    content.sound = .default
+    try await center.add(UNNotificationRequest(
+      identifier: "classtime.\(UUID().uuidString)", content: content, trigger: nil
+    ))
+  }
 
-  func userNotificationCenter(
+  nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter,
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
@@ -188,15 +154,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate, @un
     completionHandler([.banner, .list, .sound])
   }
 
-  func userNotificationCenter(
+  nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter,
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    let cb = onActivate
-    DispatchQueue.main.async {
-      cb?()
-    }
+    Task { @MainActor in self.onActivate?() }
     completionHandler()
   }
 

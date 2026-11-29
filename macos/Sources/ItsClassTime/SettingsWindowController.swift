@@ -34,13 +34,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     settingsViewModel.setWindowVisible(true)
     Services.shared.refreshLaunchAtLoginStatus()
 
-    NotificationService.shared.refreshAuthorizationStatus { [weak self] in
-      Task { @MainActor in
-        self?.settingsViewModel.syncPermissionState()
-        Services.shared.tickSnapshotOnly()
-      }
-    }
-
     NSApp.setActivationPolicy(.regular)
     if window.isMiniaturized {
       window.deminiaturize(nil)

@@ -89,8 +89,6 @@ final class SettingsViewModel: ObservableObject {
   @Published var showRestoreConfirm: Bool = false
   @Published var previewHovered: Bool = false
   @Published var testFeedback: String = "尚未发送测试通知。"
-  @Published var permissionText: String = NotificationService.shared.permissionLabel
-  @Published var systemNotificationsEnabled: Bool = NotificationService.shared.isSystemNotificationEnabled
 
   // 展开区状态
   @Published var showTemplateRename: Bool = false
@@ -402,18 +400,7 @@ final class SettingsViewModel: ObservableObject {
     }
   }
 
-  func syncPermissionState() {
-    permissionText = NotificationService.shared.permissionLabel
-    systemNotificationsEnabled = NotificationService.shared.isSystemNotificationEnabled
-  }
 
-  func refreshPermission() {
-    NotificationService.shared.refreshAuthorizationStatus { [weak self] in
-      DispatchQueue.main.async {
-        self?.syncPermissionState()
-      }
-    }
-  }
 }
 
 // MARK: - 时段编辑器 ViewModel（支持新增 / 复制 / 编辑，1 分钟精确输入绝不静默取整）
@@ -2331,6 +2318,7 @@ private struct DisplaySettingsPage: View {
 // MARK: - 3. 通知页
 
 private struct NotificationsSettingsPage: View {
+  @ObservedObject private var notifications = NotificationService.shared
   @ObservedObject var viewModel: SettingsViewModel
   @ObservedObject private var services = Services.shared
 
@@ -2455,7 +2443,7 @@ private struct NotificationsSettingsPage: View {
         VStack(alignment: .leading, spacing: 10) {
           Text("macOS 通知权限")
             .font(.system(size: 15, weight: .semibold))
-          Text(viewModel.permissionText)
+          Text(notifications.permission.label)
             .font(.system(size: 12.5))
             .foregroundStyle(.secondary)
 
@@ -2464,10 +2452,7 @@ private struct NotificationsSettingsPage: View {
           AdaptiveGlassGroup(spacing: 8) {
             HStack(spacing: 10) {
               Button("发送测试通知") {
-                NotificationService.shared.sendTestNotification { _, detail in
-                  viewModel.syncPermissionState()
-                  viewModel.testFeedback = detail
-                }
+                Task { viewModel.testFeedback = await notifications.sendTestNotification() }
               }
               .adaptiveGlassButton(prominent: true)
 
@@ -2488,7 +2473,7 @@ private struct NotificationsSettingsPage: View {
       }
     }
     .onAppear {
-      viewModel.refreshPermission()
+      notifications.refreshAuthorizationStatus()
     }
   }
 
@@ -2499,7 +2484,10 @@ private struct NotificationsSettingsPage: View {
     if notif.muted {
       return ("提醒已暂停——时间进度仍然继续，可随时恢复。", .orange)
     }
-    if !viewModel.systemNotificationsEnabled {
+    if notifications.permission == .checking {
+      return (notifications.permission.label, .secondary)
+    }
+    if !notifications.permission.allowsDelivery {
       return ("系统通知未授权——请到系统设置允许 It's Class Time! 通知。", .red)
     }
     return ("提醒运行中：到边界时会主动请求系统通知。", .green)

@@ -96,7 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       Task { @MainActor in
         guard let self, self.monitor?.isCurrent(batch) == true else { return }
         let events = Services.shared.takeFreshEvents(batch)
-        if !events.isEmpty { NotificationService.shared.showBoundary(events: events) }
+        if !events.isEmpty {
+          NotificationService.shared.showBoundary(events: events) { [weak self] in
+            self?.monitor?.isCurrent(batch) == true
+              && Services.shared.config.revision == batch.revision
+              && (0..<Double(BoundaryWait.lateTolerance + 1)).contains(Date().timeIntervalSince(batch.date))
+          }
+        }
         Services.shared.refresh()
       }
     }
@@ -124,6 +130,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     // 关闭设置窗口 != 退出应用
     false
+  }
+
+  func applicationDidBecomeActive(_ notification: Notification) {
+    guard monitor != nil else { return }
+    NotificationService.shared.refreshAuthorizationStatus()
+    Services.shared.refreshLaunchAtLoginStatus()
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
