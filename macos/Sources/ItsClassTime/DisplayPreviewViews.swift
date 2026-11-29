@@ -291,6 +291,7 @@ private struct ScaledWidgetPreview: View {
 // MARK: - 右侧缩放桌面位置示意
 
 private struct LiveDesktopPositionPreview: View {
+  @Environment(\.colorSchemeContrast) private var contrast
   let presentation: PresentationSettings
   let segments: [Segment]
   let state: WidgetState
@@ -303,30 +304,33 @@ private struct LiveDesktopPositionPreview: View {
   }
 
   var body: some View {
+    let highContrast = contrast == .increased
+    let surface = Color(nsColor: .windowBackgroundColor)
+    let ink = highContrast ? Color(nsColor: .textColor) : .white
     ZStack {
       RoundedRectangle(cornerRadius: 10, style: .continuous)
         .fill(
-          LinearGradient(
+          highContrast ? AnyShapeStyle(ink) : AnyShapeStyle(LinearGradient(
             colors: [
               Color(red: 0.11, green: 0.17, blue: 0.27),
               Color(red: 0.16, green: 0.25, blue: 0.39),
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
-          )
+          ))
         )
 
       VStack(spacing: 0) {
         // 顶部 macOS 菜单栏示意
         HStack(spacing: 3) {
-          Circle().fill(Color.white.opacity(0.55)).frame(width: 3.5, height: 3.5)
+          Circle().fill(ink.opacity(highContrast ? 1 : 0.55)).frame(width: 3.5, height: 3.5)
           Spacer()
           HStack(spacing: 2.5) {
             ZStack {
-              Circle().stroke(Color.white.opacity(0.35), lineWidth: 1.0)
+              Circle().stroke(ink.opacity(highContrast ? 0.55 : 0.35), lineWidth: 1.0)
               Circle()
                 .trim(from: 0, to: CGFloat(state.snapshot.current != nil ? max(0.08, state.snapshot.progress) : 0.6))
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+                .stroke(ink, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             }
             .frame(width: 6.5, height: 6.5)
@@ -334,33 +338,40 @@ private struct LiveDesktopPositionPreview: View {
               Text(menuBarMockLabel)
                 .font(.system(size: 6.8, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(Color.white.opacity(0.92))
+                .foregroundStyle(ink.opacity(highContrast ? 1 : 0.92))
             }
           }
           .padding(.horizontal, 4)
           .padding(.vertical, 1)
-          .background(Capsule().fill(Color.white.opacity(0.16)))
+          .background(Capsule().fill(ink.opacity(highContrast ? 0 : 0.16)))
         }
         .padding(.horizontal, 6)
         .frame(height: 13)
-        .background(Color.black.opacity(0.26))
+        .background(highContrast ? surface : Color.black.opacity(0.26))
+        .overlay(alignment: .bottom) {
+          if highContrast { ink.frame(height: 1) }
+        }
 
         // 工作区（按真实偏移与尺寸缩放）
         GeometryReader { geo in
           ZStack {
-            LinearGradient(
-              colors: [
-                Color(red: 0.15, green: 0.23, blue: 0.37),
-                Color(red: 0.20, green: 0.30, blue: 0.44),
-              ],
-              startPoint: .topLeading,
-              endPoint: .bottomTrailing
-            )
+            if highContrast {
+              surface
+            } else {
+              LinearGradient(
+                colors: [
+                  Color(red: 0.15, green: 0.23, blue: 0.37),
+                  Color(red: 0.20, green: 0.30, blue: 0.44),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+              )
+            }
 
             if !presentation.visible {
               Text("已隐藏")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.75))
+                .foregroundStyle(ink.opacity(highContrast ? 1 : 0.75))
             } else if !presentation.usesFullDisplay {
               if presentation.view == .screenEdge {
                 ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
@@ -376,15 +387,20 @@ private struct LiveDesktopPositionPreview: View {
         // 底部 Dock 示意
         HStack(spacing: 3) {
           ForEach(0..<4, id: \.self) { _ in
-            RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.55)).frame(width: 6, height: 4.5)
+            RoundedRectangle(cornerRadius: 1.5)
+              .fill(ink.opacity(highContrast ? 1 : 0.55))
+              .frame(width: 6, height: 4.5)
           }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
-        .background(Capsule().fill(Color.white.opacity(0.18)))
+        .background(Capsule().fill(ink.opacity(highContrast ? 0 : 0.18)))
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity)
-        .background(Color.black.opacity(0.16))
+        .background(highContrast ? surface : Color.black.opacity(0.16))
+        .overlay(alignment: .top) {
+          if highContrast { ink.frame(height: 1) }
+        }
       }
       .overlay {
         if presentation.visible && presentation.usesFullDisplay {
