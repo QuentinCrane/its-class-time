@@ -1526,9 +1526,7 @@ private struct AddTemplateSheet: View {
       VStack(alignment: .leading, spacing: 5) {
         Text("模板名称")
           .font(.system(size: 12.5, weight: .medium))
-        TextField("新模板", text: $model.name)
-          .textFieldStyle(.roundedBorder)
-          .accessibilityLabel("新模板名称")
+        TemplateNameField(text: $model.name, onSubmit: model.submit)
       }
 
       VStack(alignment: .leading, spacing: 6) {
