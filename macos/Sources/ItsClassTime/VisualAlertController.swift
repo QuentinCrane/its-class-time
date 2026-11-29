@@ -103,6 +103,7 @@ final class VisualAlertController {
   }
 
   private func showFlash(in bounds: NSRect, color: Color, reduceMotion: Bool, hideInFullscreen: Bool) {
+    let motion = EdgeFlashMotion(reduceMotion: reduceMotion)
     let panel = panel(frame: bounds, title: "ClassTime Edge Accent", level: .statusBar,
                       hideInFullscreen: hideInFullscreen)
     panel.ignoresMouseEvents = true
@@ -111,20 +112,10 @@ final class VisualAlertController {
     view.frame = NSRect(origin: .zero, size: bounds.size)
     view.wantsLayer = true
     panel.contentView = view
+    if let layer = view.layer { motion.apply(to: layer) }
     flashPanel = panel
     panel.orderFrontRegardless()
 
-    let duration: TimeInterval = reduceMotion ? 1.2 : 2.45
-    if !reduceMotion {
-      let pulse = CAKeyframeAnimation(keyPath: "opacity")
-      pulse.values = [0, 0.88, 0.16, 0.88, 0.16, 0.88, 0]
-      pulse.duration = duration
-      pulse.timingFunctions = (0..<6).map { _ in CAMediaTimingFunction(name: .easeInEaseOut) }
-      view.layer?.opacity = 0
-      view.layer?.add(pulse, forKey: "edgePulse")
-    } else {
-      view.layer?.opacity = 0.62
-    }
     let end = DispatchWorkItem { [weak self, weak panel] in
       guard let self, let panel, self.flashPanel === panel else { return }
       panel.close()
@@ -132,7 +123,7 @@ final class VisualAlertController {
       self.flashEnd = nil
     }
     flashEnd = end
-    DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: end)
+    DispatchQueue.main.asyncAfter(deadline: .now() + motion.duration, execute: end)
   }
 
   private func showClock(in area: NSRect, alert: BoundaryAlert, settings: VisualAlertSettings, accent: Color,
@@ -257,23 +248,6 @@ final class VisualAlertController {
     } else {
       panel.close()
     }
-  }
-}
-
-struct EdgeAccentView: View {
-  let color: Color
-
-  var body: some View {
-    Canvas { context, size in
-      let width = min(22, min(size.height, size.width) / 9)
-      let rect = CGRect(origin: .zero, size: size).insetBy(dx: width / 4, dy: width / 4)
-      var glow = context
-      glow.addFilter(.blur(radius: width / 2))
-      glow.stroke(Path(rect), with: .color(color.opacity(0.57)), lineWidth: width)
-      context.stroke(Path(rect), with: .color(color.opacity(0.48)), lineWidth: width / 4)
-    }
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
   }
 }
 

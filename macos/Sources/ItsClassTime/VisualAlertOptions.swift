@@ -4,6 +4,7 @@ import SwiftUI
 struct VisualAlertOptions: View {
   @ObservedObject var viewModel: SettingsViewModel
   @ObservedObject private var services = Services.shared
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     let config = services.config
@@ -14,6 +15,8 @@ struct VisualAlertOptions: View {
     let stageColor = WidgetPalette.configuredColor(
       alert.accentKind, colors: config.presentation.style.colors, highContrast: false
     )
+    let flashColor = contrast == .increased
+      ? Color.primary : WidgetPalette.color(fromHex: settings[.flash]) ?? stageColor
     VStack(alignment: .leading, spacing: 12) {
       if !services.settingsWriteError.isEmpty {
         Text(services.settingsWriteError).foregroundStyle(.orange)
@@ -22,6 +25,8 @@ struct VisualAlertOptions: View {
         VStack(alignment: .leading, spacing: 12) {
           Text("到点效果").font(.headline)
           Toggle("全屏边缘闪光提醒", isOn: binding(\.screenEdgeFlash))
+          Text("到点时在目标显示器四边发出 3 次柔和阶段色呼吸光带，鼠标点击完全穿透。")
+            .font(.caption).foregroundStyle(.secondary)
           Toggle("掉落 3D 放大时钟提醒", isOn: binding(\.dropClockAlert))
           Text("系统通知获准投递后显示已开启的效果。暂停提醒时，作息继续运行。")
             .font(.caption).foregroundStyle(.secondary)
@@ -34,7 +39,8 @@ struct VisualAlertOptions: View {
             ZStack {
               RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.065))
               if settings.screenEdgeFlash {
-                EdgeAccentView(color: WidgetPalette.color(fromHex: settings[.flash]) ?? stageColor)
+                EdgeAccentView(color: flashColor, maximumDepth: 12)
+                  .clipShape(RoundedRectangle(cornerRadius: 10))
               }
               if settings.dropClockAlert {
                 let size = VisualClockCard.nominalSize(for: settings.style)
