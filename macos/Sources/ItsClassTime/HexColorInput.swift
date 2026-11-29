@@ -2,7 +2,7 @@ import AppKit
 import ClassTimeEngine
 import SwiftUI
 
-struct WidgetHexColorInput: NSViewRepresentable {
+struct HexColorInput: NSViewRepresentable {
   let title: String
   @Binding var value: String
 
@@ -29,11 +29,11 @@ struct WidgetHexColorInput: NSViewRepresentable {
   }
 
   final class Coordinator: NSObject, NSTextFieldDelegate {
-    private var input: WidgetHexColorInput
+    private var input: HexColorInput
     private weak var field: NSTextField?
     private var displayedValue: String
 
-    init(input: WidgetHexColorInput) {
+    init(input: HexColorInput) {
       self.input = input
       displayedValue = input.value
     }
@@ -43,7 +43,7 @@ struct WidgetHexColorInput: NSViewRepresentable {
       showCurrentValue()
     }
 
-    func update(input: WidgetHexColorInput) {
+    func update(input: HexColorInput) {
       self.input = input
       if displayedValue != input.value { showCurrentValue() }
     }

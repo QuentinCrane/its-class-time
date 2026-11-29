@@ -267,7 +267,7 @@ struct WidgetAppearanceOptions: View {
       HStack {
         ColorPicker("打开取色器", selection: picker, supportsOpacity: false)
           .accessibilityLabel("\(field.title)取色器")
-        WidgetHexColorInput(title: field.title, value: hex)
+        HexColorInput(title: field.title, value: hex)
           .frame(width: 96)
           .id(field)
         Spacer()

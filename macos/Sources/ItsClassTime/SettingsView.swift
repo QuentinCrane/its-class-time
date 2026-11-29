@@ -105,6 +105,9 @@ final class SettingsViewModel: ObservableObject {
   @Published var previewHovered: Bool = false
   @Published var testFeedback: String = "尚未发送测试通知。"
   @Published var visualFeedback = ""
+  @Published var selectedVisualAlertColor: VisualAlertSettings.ColorField = .body
+  @Published private var pendingVisualAlertColors: [VisualAlertSettings.ColorField: String] = [:]
+  private var visualAlertColorWorkItem: DispatchWorkItem?
   let onTestVisual: () -> String
 
   // 模板重命名防抖
@@ -164,6 +167,12 @@ final class SettingsViewModel: ObservableObject {
     var pres = Services.shared.config.presentation
     if let pendingWidgetStyle { pres.style = pendingWidgetStyle }
     return pres
+  }
+
+  var effectiveVisualAlertSettings: VisualAlertSettings {
+    var settings = Services.shared.config.notifications.visuals
+    for (field, hex) in pendingVisualAlertColors { settings[field] = hex }
+    return settings
   }
 
   var isLivePreviewActive: Bool {
@@ -316,6 +325,37 @@ final class SettingsViewModel: ObservableObject {
   func flushPendingCommits() {
     commitTemplateName()
     commitWidgetStyle()
+    commitVisualAlertColors()
+  }
+
+  func editVisualAlertColor(_ field: VisualAlertSettings.ColorField, hex: String, debounce: Bool) {
+    guard effectiveVisualAlertSettings[field] != hex else { return }
+    pendingVisualAlertColors[field] = hex
+    if !debounce {
+      commitVisualAlertColors()
+      return
+    }
+    visualAlertColorWorkItem?.cancel()
+    let work = DispatchWorkItem { [weak self] in self?.commitVisualAlertColors() }
+    visualAlertColorWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+  }
+
+  func commitVisualAlertColors() {
+    visualAlertColorWorkItem?.cancel()
+    visualAlertColorWorkItem = nil
+    guard !pendingVisualAlertColors.isEmpty else { return }
+    Services.shared.updateNotifications { settings in
+      for (field, hex) in pendingVisualAlertColors { settings.visuals[field] = hex }
+    }
+    pendingVisualAlertColors.removeAll()
+  }
+
+  func resetVisualAlertColors() {
+    visualAlertColorWorkItem?.cancel()
+    visualAlertColorWorkItem = nil
+    Services.shared.updateNotifications { $0.visuals.resetColors() }
+    pendingVisualAlertColors.removeAll()
   }
 
   // —— 弹窗与编辑器入口 ——
@@ -1000,7 +1040,7 @@ private struct StatusChip: View {
   }
 }
 
-private struct AlignedToggleRow: View {
+struct AlignedToggleRow: View {
   let title: String
   let description: String
   let systemImage: String?

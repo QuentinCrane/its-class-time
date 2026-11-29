@@ -4,11 +4,12 @@ import SwiftUI
 struct VisualAlertOptions: View {
   @ObservedObject var viewModel: SettingsViewModel
   @ObservedObject private var services = Services.shared
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     let config = services.config
-    let settings = config.notifications.visuals
+    let settings = viewModel.effectiveVisualAlertSettings
     let now = nowClock()
     let snapshot = evaluate(services.plan(for: now).segments, now: now)
     let alert = BoundaryAlert.preview(snapshot: snapshot, now: now)
@@ -53,7 +54,11 @@ struct VisualAlertOptions: View {
             }
             .frame(height: settings.dropClockAlert ? 220 : 164)
           }
-          Button("测试视觉提醒") { viewModel.visualFeedback = viewModel.onTestVisual() }
+          Button("测试视觉提醒") {
+            viewModel.commitWidgetStyle()
+            viewModel.commitVisualAlertColors()
+            viewModel.visualFeedback = viewModel.onTestVisual()
+          }
             .adaptiveGlassButton(prominent: true)
           if !viewModel.visualFeedback.isEmpty {
             Text(viewModel.visualFeedback).font(.caption).foregroundStyle(.secondary)
@@ -62,7 +67,7 @@ struct VisualAlertOptions: View {
       }
 
       if settings.dropClockAlert { clockOptions() }
-      if settings.hasEnabledEffect { colorOptions(settings, stageColor: stageColor) }
+      colorOptions(settings)
     }
   }
 
@@ -108,38 +113,77 @@ struct VisualAlertOptions: View {
     }
   }
 
-  private func colorOptions(_ settings: VisualAlertSettings, stageColor: Color) -> some View {
-    SettingsCard {
+  private func colorOptions(_ settings: VisualAlertSettings) -> some View {
+    let field = viewModel.selectedVisualAlertColor
+    let value = settings[field]
+    let custom = Binding(
+      get: { !viewModel.effectiveVisualAlertSettings[field].isEmpty },
+      set: { setCustomColor($0, for: field) }
+    )
+    return SettingsCard {
       VStack(alignment: .leading, spacing: 10) {
         Text("提醒配色").font(.headline)
-        if settings.dropClockAlert {
-          Text("默认数字、指针和说明文字会随皮肤、盘面和机身颜色调整。")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        ForEach(VisualAlertSettings.ColorField.allCases, id: \.self) { field in
-          if field == .flash ? settings.screenEdgeFlash : settings.dropClockAlert {
-            HStack {
-              ColorPicker(field.title, selection: Binding(
-                get: {
-                  let current = services.config.notifications.visuals
-                  let palette = ClockPalette(settings: current, stageColor: stageColor)
-                  return WidgetPalette.color(fromHex: current[field]) ?? field.defaultColor(palette, stageColor)
-                },
-                set: { color in
-                  let hex = WidgetPalette.hexString(from: color)
-                  guard !hex.isEmpty else { return }
-                  update { $0[field] = hex }
-                }
-              ), supportsOpacity: false)
-              Spacer()
-              Button("恢复默认") { update { $0[field] = "" } }
-                .disabled(settings[field].isEmpty)
-                .accessibilityLabel("恢复\(field.title)默认色")
-            }
+        Picker("选择要调整的颜色", selection: $viewModel.selectedVisualAlertColor) {
+          ForEach(VisualAlertSettings.ColorField.allCases, id: \.self) { choice in
+            Text(choice.title).tag(choice)
           }
         }
-        Button("恢复默认颜色") { update { $0.resetColors() } }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        AlignedToggleRow(title: "自定义该项颜色", description: "关闭时自动跟随当前皮肤或当前时段颜色",
+                         isOn: custom)
+        Text(value.isEmpty ? field.defaultHint : "当前使用自定义颜色 #\(value)")
+          .font(.callout).foregroundStyle(.secondary)
+        if !value.isEmpty { colorEditor(field) }
+        Button("恢复默认颜色", action: viewModel.resetVisualAlertColors)
       }
+    }
+  }
+
+  private func colorEditor(_ field: VisualAlertSettings.ColorField) -> some View {
+    let hex = Binding(
+      get: { viewModel.effectiveVisualAlertSettings[field] },
+      set: { value in
+        guard isEditingColor(field), !viewModel.effectiveVisualAlertSettings[field].isEmpty,
+              isValidHexColor(value) else { return }
+        viewModel.editVisualAlertColor(field, hex: value, debounce: true)
+      }
+    )
+    return HStack(spacing: 12) {
+      ColorPicker("打开取色器", selection: Binding(
+        get: { WidgetPalette.color(fromHex: hex.wrappedValue) ?? .primary },
+        set: { hex.wrappedValue = WidgetPalette.hexString(from: $0) }
+      ), supportsOpacity: false)
+      .accessibilityLabel("\(field.title)取色器")
+      HexColorInput(title: field.title, value: hex)
+        .frame(width: 96)
+        .id(field)
+      Spacer()
+    }
+  }
+
+  private func isEditingColor(_ field: VisualAlertSettings.ColorField) -> Bool {
+    viewModel.selectedSection == .visualAlerts && viewModel.selectedVisualAlertColor == field
+  }
+
+  private func setCustomColor(_ enabled: Bool, for field: VisualAlertSettings.ColorField) {
+    guard isEditingColor(field) else { return }
+    let settings = viewModel.effectiveVisualAlertSettings
+    let isCustom = !settings[field].isEmpty
+    guard enabled != isCustom else { return }
+    if enabled {
+      let now = nowClock()
+      let kind = evaluate(services.plan(for: now).segments, now: now).current?.kind ?? .focus
+      let highContrast = contrast == .increased
+      let stageColor = WidgetPalette.configuredColor(
+        kind, colors: services.config.presentation.style.colors, highContrast: highContrast
+      )
+      let palette = ClockPalette(settings: settings, stageColor: stageColor)
+      let appearance = WidgetPalette.appearance(colorScheme, highContrast: highContrast)
+      let hex = WidgetPalette.hexString(from: field.defaultColor(palette, stageColor), appearance: appearance)
+      if !hex.isEmpty { viewModel.editVisualAlertColor(field, hex: hex, debounce: false) }
+    } else {
+      viewModel.editVisualAlertColor(field, hex: "", debounce: false)
     }
   }
 }
@@ -159,9 +203,19 @@ private extension VisualAlertSettings.ColorField {
     switch self {
     case .body: return "机身"
     case .face: return "盘面"
-    case .ink: return "数字与指针"
+    case .ink: return "数字 / 指针"
     case .accent: return "强调色"
     case .flash: return "闪光"
+    }
+  }
+
+  var defaultHint: String {
+    switch self {
+    case .body: return "默认跟随所选皮肤的机身色，深浅色会自动适配高光与立体侧壁。"
+    case .face: return "默认跟随所选皮肤的盘面色，控制翻页数字牌面与机械表盘底色。"
+    case .ink: return "默认按盘面与皮肤匹配数字、刻度、指针与文字颜色。"
+    case .accent: return "默认跟随到点时所处时段的颜色，控制冒号、秒针、灯带与徽标。"
+    case .flash: return "默认跟随到点时所处时段的颜色，控制四边柔光呼吸光带。"
     }
   }
 
