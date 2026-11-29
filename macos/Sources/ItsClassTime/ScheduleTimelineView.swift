@@ -431,17 +431,20 @@ struct WeeklyTimetableGridView: View {
                   if active {
                     ForEach(segments) { seg in
                       let startOffset = CGFloat(seg.start.totalMinutes - firstHour * 60) * hourHeight / 60.0
-                      let blockHeight = max(4.0, CGFloat(seg.durationMinutes) * hourHeight / 60.0 - 1.5)
+                      let durationHeight = CGFloat(seg.durationMinutes) * hourHeight / 60.0
+                      // 一分钟不足 1 pt，按钮仍需留在本时段内。
+                      let blockHeight = min(durationHeight, max(1.0, durationHeight - 1.0))
                       let kindColor = WidgetPalette.kindColor(seg.kind)
+                      let time = Formatters.range(seg)
                       let caption = permanent
                         ? seg.label
-                        : "\(seg.label)  ·  \(Formatters.range(seg))"
+                        : "\(seg.label)  ·  \(time)"
 
                       Button {
                         onEditSegment(seg)
                       } label: {
                         HStack {
-                          if blockHeight >= 18 {
+                          if durationHeight >= 19 {
                             Text(caption)
                               .font(.system(size: 11.5, weight: .medium))
                               .foregroundStyle(.primary)
@@ -457,15 +460,16 @@ struct WeeklyTimetableGridView: View {
                             .fill(kindColor.opacity(0.24))
                             .overlay(
                               RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(kindColor.opacity(0.45), lineWidth: 0.7)
+                                .strokeBorder(kindColor.opacity(0.45), lineWidth: 0.7)
                             )
                         )
+                        .contentShape(Rectangle())
                       }
                       .buttonStyle(.plain)
                       .padding(.horizontal, 3)
                       .offset(y: startOffset)
-                      .help("\(seg.label)  \(Formatters.range(seg))")
-                      .accessibilityLabel("课表编辑 \(heading) \(seg.label) \(Formatters.range(seg))")
+                      .help("\(seg.label)  \(time)")
+                      .accessibilityLabel("课表编辑 \(heading)  \(seg.label)  \(time)")
                     }
                   }
                 }
