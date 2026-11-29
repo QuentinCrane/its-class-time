@@ -787,7 +787,7 @@ struct SettingsRootView: View {
 
         if let editor = viewModel.activeEditor {
           ScrollView {
-            SegmentEditorSheet(editor: editor)
+            SegmentEditorView(editor: editor)
               .frame(maxWidth: .infinity)
           }
           .scrollContentBackground(.hidden)
@@ -1448,7 +1448,7 @@ private struct AddTemplateSheet: View {
 
 // MARK: - 时段编辑工作台（1 分钟数字框 + 5 分钟滑块双向同步 + 上下文变更/冲突预览）
 
-private struct SegmentEditorSheet: View {
+private struct SegmentEditorView: View {
   @ObservedObject var editor: SegmentEditorViewModel
   private let services = Services.shared
 
@@ -1466,7 +1466,9 @@ private struct SegmentEditorSheet: View {
           Text("永久修改模板").tag(SaveScope.permanent)
         }
         .pickerStyle(.segmented)
+        .labelsHidden()
         .frame(width: 240)
+        .accessibilityLabel("保存作用范围")
       }
 
       if editor.scope == .permanent && todayHasOverride {
@@ -1538,9 +1540,7 @@ private struct SegmentEditorSheet: View {
               .textFieldStyle(.roundedBorder)
               .font(.system(size: 13, design: .monospaced))
               .frame(width: 78)
-              Text("精确到 1 分钟")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+              .accessibilityLabel("时长（分钟）")
             }
 
             Slider(
@@ -1933,34 +1933,15 @@ private struct NotificationsSettingsPage: View {
   var body: some View {
     let _ = services.uiRevision
     let notif = services.config.notifications
+    let status = effectiveNotificationState(notif)
 
     VStack(alignment: .leading, spacing: 14) {
-      Text("通知")
-        .font(.system(size: 26, weight: .semibold))
-
-      // 居中 Hero 摘要
-      VStack(spacing: 6) {
-        ZStack {
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(Color.accentColor.opacity(0.14))
-            .frame(width: 60, height: 60)
-          Image(systemName: "bell.badge.fill")
-            .font(.system(size: 26))
-            .foregroundStyle(Color.accentColor)
-        }
-        Text("作息提醒")
-          .font(.system(size: 20, weight: .semibold))
-        Text("在合适的时间开始工作与休息。")
-          .font(.system(size: 12.5))
-          .foregroundStyle(.secondary)
-        let status = effectiveNotificationState(notif)
-        Text(status.text)
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(status.color)
-          .multilineTextAlignment(.center)
+      Label(status.text, systemImage: notif.muted ? "bell.slash" : "bell")
+        .font(.callout.weight(.medium))
+        .foregroundStyle(status.color)
+      if !services.settingsWriteError.isEmpty {
+        Text(services.settingsWriteError).font(.callout).foregroundStyle(.orange)
       }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 6)
 
       // 总开关与暂停卡
       SettingsCard {

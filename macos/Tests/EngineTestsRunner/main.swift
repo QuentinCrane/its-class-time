@@ -756,7 +756,12 @@ func testVisualAlertSettings(_ schedule: Schedule) {
   visuals[.face] = "#345678"
   config.notifications.visuals = visuals
   check(visuals[.ink] == "A1B2C3" && visuals[.face].isEmpty, "视觉提醒颜色拒绝无效值")
-  check(parseConfig(serializeConfig(config)) == config, "表盘、大小、停留时长与配色完整往返")
+  let roundTrips = VisualAlertSettings.ClockStyle.allCases.allSatisfy { style in
+    var candidate = config
+    candidate.notifications.visuals.style = style
+    return parseConfig(serializeConfig(candidate)) == candidate
+  }
+  check(roundTrips, "四款表盘、大小、停留时长与配色完整往返")
   var object = try! JSONSerialization.jsonObject(with: Data(serializeConfig(config).utf8)) as! [String: Any]
   var notifications = object["notifications"] as! [String: Any]
   notifications["dropClockScalePercent"] = 125.5
