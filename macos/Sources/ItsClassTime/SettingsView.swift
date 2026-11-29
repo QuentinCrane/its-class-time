@@ -1484,6 +1484,41 @@ private struct AddTemplateSheet: View {
 
 // MARK: - 时段编辑工作台（1 分钟数字框 + 5 分钟滑块双向同步 + 上下文变更/冲突预览）
 
+private struct SegmentEditorLayout: Layout {
+  static let maximumEditorWidth: CGFloat = 720
+  static let editorPadding: CGFloat = 22
+
+  private let minimumFormWidth: CGFloat = 320
+  private let previewColumnWidth: CGFloat = 276
+  private let spacing: CGFloat = 18
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let maximumWidth = Self.maximumEditorWidth - 2 * Self.editorPadding
+    let width = min(proposal.width ?? maximumWidth, maximumWidth)
+    let (columns, form, preview) = proposals(for: width)
+    let formHeight = subviews[0].sizeThatFits(form).height
+    let previewHeight = subviews[1].sizeThatFits(preview).height
+    let height = columns ? max(formHeight, previewHeight) : formHeight + spacing + previewHeight
+    return CGSize(width: width, height: height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let (columns, form, preview) = proposals(for: bounds.width)
+    subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: form)
+    let previewOrigin = columns
+      ? CGPoint(x: bounds.maxX - previewColumnWidth, y: bounds.minY)
+      : CGPoint(x: bounds.minX, y: bounds.minY + subviews[0].sizeThatFits(form).height + spacing)
+    subviews[1].place(at: previewOrigin, anchor: .topLeading, proposal: preview)
+  }
+
+  private func proposals(for width: CGFloat) -> (columns: Bool, form: ProposedViewSize, preview: ProposedViewSize) {
+    let columns = width >= minimumFormWidth + spacing + previewColumnWidth
+    let formWidth = columns ? width - spacing - previewColumnWidth : width
+    let previewWidth = columns ? previewColumnWidth : width
+    return (columns, ProposedViewSize(width: formWidth, height: nil), ProposedViewSize(width: previewWidth, height: nil))
+  }
+}
+
 private struct SegmentEditorView: View {
   @ObservedObject var editor: SegmentEditorViewModel
   private let services = Services.shared
@@ -1526,7 +1561,7 @@ private struct SegmentEditorView: View {
 
       Divider()
 
-      HStack(alignment: .top, spacing: 18) {
+      SegmentEditorLayout() {
         // 左侧表单
         VStack(alignment: .leading, spacing: 12) {
           HStack(spacing: 12) {
@@ -1622,47 +1657,24 @@ private struct SegmentEditorView: View {
               .font(.system(size: 12.5))
               .foregroundStyle(.red)
           }
+
+          Divider()
+          editorActions(canSave: evaluation.ok)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        // 右侧上下文草稿实时预览（保存前不修改真实日程与通知）
+        // 宽窗并排展示，窄窗把实时预览移到表单下方。
         editorContextualPreview(evaluation: evaluation)
           .padding(12)
-          .frame(width: 276, alignment: .topLeading)
+          .frame(maxWidth: .infinity, alignment: .topLeading)
           .adaptiveGlassCard(
             cornerRadius: 12,
             clearStyle: services.config.presentation.glassStyle == .clear
           )
       }
-
-      Divider()
-
-      HStack {
-        if editor.existsInSelectedScope {
-          Button(role: .destructive) {
-            editor.showDeleteConfirm = true
-          } label: {
-            Label("删除时段", systemImage: "trash")
-          }
-          .adaptiveGlassButton(prominent: false)
-        }
-        Spacer()
-        Button("取消") {
-          editor.onCancel()
-        }
-        .adaptiveGlassButton(prominent: false)
-        .keyboardShortcut(.cancelAction)
-
-        Button("保存调整") {
-          editor.commitSave()
-        }
-        .adaptiveGlassButton(prominent: true)
-        .disabled(!evaluation.ok)
-        .keyboardShortcut(.defaultAction)
-      }
     }
-    .padding(22)
-    .frame(maxWidth: 720)
+    .padding(SegmentEditorLayout.editorPadding)
+    .frame(maxWidth: SegmentEditorLayout.maximumEditorWidth)
     .alert("删除时段", isPresented: $editor.showDeleteConfirm) {
       Button("取消", role: .cancel) {}
       Button("删除", role: .destructive) {
@@ -1672,6 +1684,32 @@ private struct SegmentEditorView: View {
       let name = editor.label.isEmpty ? "未命名时段" : editor.label
       let target = (editor.scope == .permanent) ? "常规模板" : "今天的计划"
       Text("删除“\(name)”？此操作会写入\(target)，且无法撤销。")
+    }
+  }
+
+  private func editorActions(canSave: Bool) -> some View {
+    HStack {
+      if editor.existsInSelectedScope {
+        Button(role: .destructive) {
+          editor.showDeleteConfirm = true
+        } label: {
+          Label("删除时段", systemImage: "trash")
+        }
+        .adaptiveGlassButton(prominent: false)
+      }
+      Spacer()
+      Button("取消") {
+        editor.onCancel()
+      }
+      .adaptiveGlassButton(prominent: false)
+      .keyboardShortcut(.cancelAction)
+
+      Button("保存调整") {
+        editor.commitSave()
+      }
+      .adaptiveGlassButton(prominent: true)
+      .disabled(!canSave)
+      .keyboardShortcut(.defaultAction)
     }
   }
 
