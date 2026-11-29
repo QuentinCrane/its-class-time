@@ -84,12 +84,7 @@ struct VisualAlertOptions: View {
     SettingsCard {
       VStack(alignment: .leading, spacing: 12) {
         Text("放大时钟").font(.headline)
-        Picker("3D 时钟样式", selection: binding(\.style)) {
-          Text("翻页数字").tag(VisualAlertSettings.ClockStyle.digital)
-          Text("机械表盘").tag(VisualAlertSettings.ClockStyle.mechanical)
-          Text("电子面板").tag(VisualAlertSettings.ClockStyle.panel)
-          Text("罗马表盘").tag(VisualAlertSettings.ClockStyle.roman)
-        }
+        clockStyleGallery()
         Picker("时钟大小", selection: binding(\.scalePercent)) {
           ForEach([75, 100, 125], id: \.self) { Text("\($0)%").tag($0) }
         }
@@ -110,6 +105,35 @@ struct VisualAlertOptions: View {
           Text("海洋蔚蓝").tag(VisualAlertSettings.Skin.oceanBlue)
         }
       }
+    }
+  }
+
+  private func clockStyleGallery() -> some View {
+    let selection = binding(\.style)
+    let tiles = ForEach(VisualAlertSettings.ClockStyle.allCases, id: \.self) { style in
+      let selected = selection.wrappedValue == style
+      appearanceGalleryButton(style.title, selected: selected, action: {
+        if selection.wrappedValue != style { selection.wrappedValue = style }
+      }) {
+        ClockStyleThumbnail(style: style)
+          .overlay(alignment: .topTrailing) {
+            if selected {
+              Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 12))
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            }
+          }
+      }
+    }
+    return VStack(alignment: .leading, spacing: 8) {
+      Text("3D 时钟样式").font(.headline)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) { tiles }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], spacing: 8) { tiles }
+      }
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("3D 时钟样式")
     }
   }
 
@@ -184,6 +208,69 @@ struct VisualAlertOptions: View {
       if !hex.isEmpty { viewModel.editVisualAlertColor(field, hex: hex, debounce: false) }
     } else {
       viewModel.editVisualAlertColor(field, hex: "", debounce: false)
+    }
+  }
+}
+
+private struct ClockStyleThumbnail: View {
+  let style: VisualAlertSettings.ClockStyle
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  private let surface = Color(nsColor: .windowBackgroundColor)
+  private var outline: Color { .primary.opacity(contrast == .increased ? 1 : 0.57) }
+
+  var body: some View {
+    Group {
+      switch style {
+      case .digital:
+        HStack(spacing: 4) {
+          digits("09", width: 29)
+          digits("20", width: 29)
+        }
+      case .mechanical: dial("12")
+      case .panel: digits("09:20", width: 70)
+      case .roman: dial("XII")
+      }
+    }
+    .foregroundStyle(Color.primary)
+    .frame(width: 96, height: 39)
+    .accessibilityHidden(true)
+  }
+
+  private func digits(_ text: String, width: CGFloat) -> some View {
+    Text(text)
+      .font(.system(size: 16, weight: .semibold, design: .monospaced))
+      .lineLimit(1)
+      .frame(width: width, height: 27)
+      .background(surface, in: RoundedRectangle(cornerRadius: 4))
+      .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(outline) }
+  }
+
+  private func dial(_ numeral: String) -> some View {
+    ZStack(alignment: .top) {
+      Circle().fill(surface)
+      Circle().strokeBorder(outline)
+      Text(numeral)
+        .font(.system(size: 8, weight: .semibold))
+        .padding(.top, 4)
+      Path { hands in
+        hands.move(to: CGPoint(x: 12, y: 14))
+        hands.addLine(to: CGPoint(x: 18, y: 19))
+        hands.addLine(to: CGPoint(x: 25, y: 16))
+      }
+      .stroke(Color.primary, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+    }
+    .frame(width: 36, height: 36)
+  }
+}
+
+private extension VisualAlertSettings.ClockStyle {
+  var title: String {
+    switch self {
+    case .digital: return "翻页数字"
+    case .mechanical: return "机械表盘"
+    case .panel: return "电子面板"
+    case .roman: return "罗马表盘"
     }
   }
 }

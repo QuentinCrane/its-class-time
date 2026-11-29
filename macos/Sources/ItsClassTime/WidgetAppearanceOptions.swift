@@ -71,7 +71,7 @@ struct WidgetAppearanceOptions: View {
     }
     let tiles = ForEach(variants, id: \.value) { variant in
       let selected = selection.wrappedValue == variant.value
-      galleryButton(variant.title, selected: selected, action: {
+      appearanceGalleryButton(variant.title, selected: selected, action: {
         if selection.wrappedValue != variant.value { selection.wrappedValue = variant.value }
       }) {
         WidgetAppearanceThumbnail(view: view, style: variant.style, now: WidgetExample.styleThumbnailNow)
@@ -187,7 +187,7 @@ struct WidgetAppearanceOptions: View {
           Text(summary).font(.callout).foregroundStyle(.secondary)
           LazyVGrid(columns: columns, spacing: 8) {
             ForEach(WidgetPresets.skins) { skin in
-              galleryButton(skin.name, selected: skin.id == activeSkin?.id, action: {
+              appearanceGalleryButton(skin.name, selected: skin.id == activeSkin?.id, action: {
                 viewModel.editWidgetStyle { $0.colors = skin.colors }
               }) {
                 HStack(spacing: 3) {
@@ -206,7 +206,7 @@ struct WidgetAppearanceOptions: View {
           Text("逐项配色").font(.headline)
           LazyVGrid(columns: columns, spacing: 8) {
             ForEach(WidgetColors.Field.allCases, id: \.self) { field in
-              galleryButton(field.title, selected: field == selected, action: {
+              appearanceGalleryButton(field.title, selected: field == selected, action: {
                 viewModel.selectedWidgetColor = field
               }) {
                 colorSwatch(field.swatchColor(colors, edgePalette: edgePalette, highContrast: highContrast), width: 26)
@@ -292,8 +292,8 @@ struct WidgetAppearanceOptions: View {
           Text("内置套装").font(.headline)
           LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 8)], alignment: .leading) {
             ForEach(WidgetPresets.outfits) { outfit in
-              galleryButton(outfit.name, selected: current.view == outfit.view && current.style == outfit.style,
-                            action: { viewModel.applyOutfit(outfit) }) {
+              appearanceGalleryButton(outfit.name, selected: current.view == outfit.view && current.style == outfit.style,
+                                      action: { viewModel.applyOutfit(outfit) }) {
                 WidgetAppearanceThumbnail(view: outfit.view, style: outfit.style)
               }
             }
@@ -335,28 +335,6 @@ struct WidgetAppearanceOptions: View {
     .foregroundStyle(Color.primary)
   }
 
-  private func galleryButton<Graphic: View>(
-    _ name: String, selected: Bool, action: @escaping () -> Void, @ViewBuilder graphic: () -> Graphic
-  ) -> some View {
-    Button(action: action) {
-      VStack(spacing: 4) {
-        graphic()
-        Text(name)
-          .font(.callout)
-          .foregroundStyle(Color.primary)
-      }
-      .frame(maxWidth: .infinity)
-      .padding(8)
-      .background(
-        selected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.04),
-        in: RoundedRectangle(cornerRadius: 9)
-      )
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
-  }
-
   private func outfitViewName(_ mode: PresentationSettings.ViewMode) -> String {
     switch mode {
     case .bar: return "分节长条"
@@ -364,6 +342,29 @@ struct WidgetAppearanceOptions: View {
     case .screenEdge: return "屏幕边框"
     }
   }
+}
+
+@MainActor
+func appearanceGalleryButton<Graphic: View>(
+  _ name: String, selected: Bool, action: @escaping () -> Void, @ViewBuilder graphic: () -> Graphic
+) -> some View {
+  Button(action: action) {
+    VStack(spacing: 4) {
+      graphic()
+      Text(name)
+        .font(.callout)
+        .foregroundStyle(Color.primary)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(8)
+    .background(
+      selected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.04),
+      in: RoundedRectangle(cornerRadius: 9)
+    )
+    .contentShape(Rectangle())
+  }
+  .buttonStyle(.plain)
+  .accessibilityAddTraits(selected ? .isSelected : [])
 }
 
 private struct OutfitNameSheet: View {
