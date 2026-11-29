@@ -54,6 +54,8 @@ struct VisualAlertOptions: View {
             }
             .frame(height: settings.dropClockAlert ? 220 : 164)
           }
+          Text(previewCaption(settings, alert: alert, hasSegment: snapshot.current != nil || snapshot.next != nil))
+            .font(.callout).foregroundStyle(.secondary)
           Button("测试视觉提醒") {
             viewModel.commitWidgetStyle()
             viewModel.commitVisualAlertColors()
@@ -71,6 +73,16 @@ struct VisualAlertOptions: View {
     }
   }
 
+  private func previewCaption(_ settings: VisualAlertSettings, alert: BoundaryAlert, hasSegment: Bool) -> String {
+    let effect = if settings.dropClockAlert {
+      "\(settings.style.title) · \(settings.scalePercent)% · \(settings.holdSeconds) 秒"
+    } else {
+      settings.screenEdgeFlash ? "仅边缘闪光" : "视觉提醒已关闭"
+    }
+    let detail = hasSegment ? "\(alert.body) · \(alert.rangeText)" : alert.body
+    return "实时效果预览 · \(effect) · \(alert.stageBadge)（\(detail)）"
+  }
+
   private func update(_ change: (inout VisualAlertSettings) -> Void) {
     services.updateNotifications { change(&$0.visuals) }
   }
@@ -85,19 +97,29 @@ struct VisualAlertOptions: View {
       VStack(alignment: .leading, spacing: 12) {
         Text("放大时钟").font(.headline)
         clockStyleGallery()
-        Picker("时钟大小", selection: binding(\.scalePercent)) {
-          ForEach([75, 100, 125], id: \.self) { Text("\($0)%").tag($0) }
-        }
-        Picker("停留时间", selection: binding(\.holdSeconds)) {
-          ForEach([2, 4, 8], id: \.self) { Text("\($0) 秒").tag($0) }
-        }
-        Picker("掉落位置", selection: binding(\.position)) {
-          Text("顶部居中").tag(VisualAlertSettings.Position.topCenter)
-          Text("右上角").tag(VisualAlertSettings.Position.topRight)
-          Text("左上角").tag(VisualAlertSettings.Position.topLeft)
-        }
+        clockParameter("时钟大小", selection: binding(\.scalePercent),
+                       choices: [("75%", 75), ("100%", 100), ("125%", 125)])
+        clockParameter("停留时间", selection: binding(\.holdSeconds),
+                       choices: [("2 秒", 2), ("4 秒", 4), ("8 秒", 8)])
+        clockParameter("掉落位置", selection: binding(\.position),
+                       choices: [("顶部居中", .topCenter), ("右上角", .topRight), ("左上角", .topLeft)])
         clockSkinGallery()
       }
+    }
+  }
+
+  private func clockParameter<Value: Hashable>(
+    _ title: String, selection: Binding<Value>, choices: [(label: String, value: Value)]
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(title).font(.callout)
+      Picker(title, selection: selection) {
+        ForEach(choices, id: \.value) { choice in
+          Text(choice.label).tag(choice.value)
+        }
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
     }
   }
 
