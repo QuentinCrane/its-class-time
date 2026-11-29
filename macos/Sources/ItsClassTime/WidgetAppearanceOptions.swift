@@ -55,29 +55,36 @@ struct WidgetAppearanceOptions: View {
     )
   }
 
-  private func dimension(_ title: String, _ field: WritableKeyPath<WidgetStyle, Int>,
-                         _ range: ClosedRange<Int>, fallback: Int? = nil) -> some View {
-    let stored = viewModel.effectivePreviewPresentation.style[keyPath: field]
-    let value = fallback ?? stored
-    let binding = Binding(
-      get: { Double(value) },
-      set: { value in viewModel.editWidgetStyle(debounce: true) { $0[keyPath: field] = Int(value.rounded()) } }
+  private func dimension(
+    _ title: String, _ field: WritableKeyPath<WidgetStyle, Int>, _ range: ClosedRange<Int>,
+    displayedValue: ((PresentationSettings) -> Int)? = nil
+  ) -> some View {
+    let value = Binding(
+      get: {
+        let presentation = viewModel.effectivePreviewPresentation
+        return displayedValue?(presentation) ?? presentation.style[keyPath: field]
+      },
+      set: { next in viewModel.editWidgetStyle(debounce: true) { $0[keyPath: field] = next } }
     )
     return VStack(alignment: .leading, spacing: 4) {
-      HStack {
-        Text(title)
-        Spacer()
-        Text("\(value) pt").monospacedDigit().foregroundStyle(.secondary)
-      }
-      Slider(value: binding, in: Double(range.lowerBound)...Double(range.upperBound))
+      Text(title)
+      HStack(spacing: 8) {
+        Slider(
+          value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0.rounded()) }),
+          in: Double(range.lowerBound)...Double(range.upperBound),
+          step: 1
+        )
         .accessibilityLabel(title)
-        .accessibilityValue("\(value) 点")
+        .accessibilityValue("\(value.wrappedValue) 点")
+        WidgetDimensionInput(title: title, value: value, limits: range)
+          .fixedSize()
+        Text("pt").foregroundStyle(.secondary)
+      }
     }
   }
 
   private func shapeOptions(_ presentation: PresentationSettings) -> some View {
     let style = presentation.style
-    let side = presentation.edge.isSide
     return SettingsCard {
       VStack(alignment: .leading, spacing: 12) {
         switch presentation.view {
@@ -87,10 +94,12 @@ struct WidgetAppearanceOptions: View {
             Text("色块").tag(WidgetStyle.BarStyle.blocks)
             Text("细线").tag(WidgetStyle.BarStyle.fineLine)
           }
-          dimension("长条长度", \.barLengthDip, 240...1600, fallback: presentation.effectiveBarLength)
-          dimension("长条厚度", \.barThicknessDip, 24...60, fallback: style.barThickness(vertical: side))
-          dimension("外壳圆角", \.barCornerDip, 0...30, fallback: style.barCornerDip < 0
-            ? Int(style.barCorner(vertical: side)) : nil)
+          dimension("长条长度", \.barLengthDip, 240...1600) { $0.effectiveBarLength }
+          dimension("长条厚度", \.barThicknessDip, 24...60) { $0.style.barThickness(vertical: $0.edge.isSide) }
+          dimension("外壳圆角", \.barCornerDip, 0...30) { presentation in
+            let style = presentation.style
+            return style.barCornerDip < 0 ? Int(style.barCorner(vertical: presentation.edge.isSide)) : style.barCornerDip
+          }
           dimension("分节间距", \.barGapDip, 0...16)
         case .ring:
           Picker("圆环样式", selection: styleBinding(\.ringStyle)) {
