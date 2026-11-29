@@ -2178,7 +2178,8 @@ private struct NotificationsSettingsPage: View {
   var body: some View {
     let _ = services.uiRevision
     let notif = services.config.notifications
-    let status = effectiveNotificationState(notif)
+    let authorization = notifications.authorization
+    let status = effectiveNotificationState(notif, authorization: authorization)
 
     VStack(alignment: .leading, spacing: 14) {
       Label(status.text, systemImage: notif.muted ? "bell.slash" : "bell")
@@ -2241,7 +2242,7 @@ private struct NotificationsSettingsPage: View {
         VStack(alignment: .leading, spacing: 10) {
           Text("macOS 通知权限")
             .font(.system(size: 15, weight: .semibold))
-          Text(notifications.permission.label)
+          Text(authorization.label)
             .font(.system(size: 12.5))
             .foregroundStyle(.secondary)
 
@@ -2282,20 +2283,31 @@ private struct NotificationsSettingsPage: View {
     )
   }
 
-  private func effectiveNotificationState(_ notif: NotificationSettings) -> (text: String, color: Color) {
+  private func effectiveNotificationState(
+    _ notif: NotificationSettings, authorization: NotificationService.Authorization
+  ) -> (text: String, color: Color) {
     if !notif.enabled {
       return ("边界提醒已关闭", .secondary)
     }
     if notif.muted {
       return ("提醒已暂停——时间进度仍然继续，可随时恢复。", .orange)
     }
-    if notifications.permission == .checking {
-      return (notifications.permission.label, .secondary)
+    switch authorization.permission {
+    case .checking:
+      return (authorization.label, .secondary)
+    case .notDetermined:
+      return ("尚未请求系统通知权限。发送测试通知时会请求授权。", .orange)
+    case .denied:
+      return ("系统通知未授权。请到系统设置允许 It's Class Time! 通知。", .red)
+    case .unavailable:
+      return (authorization.label, .red)
+    case .provisional:
+      return ("提醒运行中。系统会静默投递。", .green)
+    case .authorized where !authorization.alertsEnabled:
+      return ("提醒运行中。macOS 已关闭屏幕通知提示。", .green)
+    case .authorized, .ephemeral:
+      return ("提醒运行中。到边界时会主动请求系统通知。", .green)
     }
-    if !notifications.permission.allowsDelivery {
-      return ("系统通知未授权——请到系统设置允许 It's Class Time! 通知。", .red)
-    }
-    return ("提醒运行中：到边界时会主动请求系统通知。", .green)
   }
 }
 

@@ -49,12 +49,26 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
     }
   }
 
-  @Published private(set) var permission: Permission = .checking
+  struct Authorization: Equatable {
+    let permission: Permission
+    let alertsEnabled: Bool
+
+    var allowsVisualAlert: Bool { permission == .authorized && alertsEnabled }
+
+    var label: String {
+      if permission == .authorized && !alertsEnabled {
+        return "系统通知已允许（屏幕提示已关闭）"
+      }
+      return permission.label
+    }
+  }
+
+  @Published private(set) var authorization = Authorization(permission: .checking, alertsEnabled: false)
+  var permission: Permission { authorization.permission }
   private var onActivate: (() -> Void)?
   private var authorizationRequest: Task<Void, Error>?
   private var settingsReadID: UInt64 = 0
   private var appliedSettingsReadID: UInt64 = 0
-  private var allowsVisualAlert = false
 
   private var center: UNUserNotificationCenter? {
     guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
@@ -72,7 +86,7 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
   func refreshAuthorizationStatus(requestIfNeeded: Bool = false) {
     Task {
       guard let center else {
-        permission = .unavailable
+        authorization = Authorization(permission: .unavailable, alertsEnabled: false)
         return
       }
       if requestIfNeeded {
@@ -94,10 +108,10 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
       guard permission.allowsDelivery, isCurrent(),
             let message = Self.compose(events: events, settings: Services.shared.config.notifications)
       else { return }
-      let shouldShowVisualAlert = allowsVisualAlert
+      let shouldShowVisualAlert = authorization.allowsVisualAlert
       do {
         try await deliver(title: message.title, body: message.body, using: center)
-        if shouldShowVisualAlert, allowsVisualAlert, isCurrent() {
+        if shouldShowVisualAlert, authorization.allowsVisualAlert, isCurrent() {
           onDelivered(message)
         }
       } catch {
@@ -120,7 +134,7 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
     }
     do {
       try await deliver(title: "通知正常", body: "到边界时，会像这样提醒你", using: center)
-      return "已向 macOS 发送测试通知。"
+      return "已请求 macOS 投递测试通知。"
     } catch {
       return "投递失败：\(error.localizedDescription)"
     }
@@ -138,9 +152,10 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
     let settings = await center.notificationSettings()
     guard readID > appliedSettingsReadID else { return }
     appliedSettingsReadID = readID
-    let current = Permission(settings.authorizationStatus)
-    allowsVisualAlert = current == .authorized && settings.alertSetting == .enabled
-    permission = current
+    authorization = Authorization(
+      permission: Permission(settings.authorizationStatus),
+      alertsEnabled: settings.alertSetting == .enabled && settings.alertStyle != .none
+    )
   }
 
   private func requestAuthorizationIfNeeded(using center: UNUserNotificationCenter) async throws {
