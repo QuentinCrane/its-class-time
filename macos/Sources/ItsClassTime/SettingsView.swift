@@ -91,6 +91,18 @@ final class AddTemplateViewModel: ObservableObject, Identifiable {
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
+  enum TestNotificationState: Equatable {
+    case ready, sending, finished(String)
+
+    var feedback: String {
+      switch self {
+      case .ready: return "尚未发送测试通知。"
+      case .sending: return "正在发送测试通知…"
+      case .finished(let message): return message
+      }
+    }
+  }
+
   @Published var selectedSection: SettingsSection? = .schedule {
     didSet {
       syncPreviewTimer()
@@ -103,7 +115,7 @@ final class SettingsViewModel: ObservableObject {
   @Published var addTemplateSheet: AddTemplateViewModel?
   @Published var restoreConfirmation: Schedule?
   @Published var previewHovered: Bool = false
-  @Published var testFeedback: String = "尚未发送测试通知。"
+  @Published private(set) var testNotificationState: TestNotificationState = .ready
   @Published var visualFeedback = ""
   @Published var selectedVisualAlertColor: VisualAlertSettings.ColorField = .body
   @Published private var pendingVisualAlertColors: [VisualAlertSettings.ColorField: String] = [:]
@@ -147,6 +159,15 @@ final class SettingsViewModel: ObservableObject {
 
   func refreshDisplays() {
     displays = DisplayCatalog.enumerateDisplays()
+  }
+
+  func sendTestNotification() {
+    guard testNotificationState != .sending else { return }
+    testNotificationState = .sending
+    Task { [weak self] in
+      let feedback = await NotificationService.shared.sendTestNotification()
+      self?.testNotificationState = .finished(feedback)
+    }
   }
 
   func syncDraftsFromConfig() {
@@ -2250,10 +2271,9 @@ private struct NotificationsSettingsPage: View {
 
           AdaptiveGlassGroup(spacing: 8) {
             HStack(spacing: 10) {
-              Button("发送测试通知") {
-                Task { viewModel.testFeedback = await notifications.sendTestNotification() }
-              }
+              Button("发送测试通知", action: viewModel.sendTestNotification)
               .adaptiveGlassButton(prominent: true)
+              .disabled(viewModel.testNotificationState == .sending)
 
               Button("打开系统通知设置") {
                 NotificationService.shared.openSystemNotificationSettings()
@@ -2262,7 +2282,7 @@ private struct NotificationsSettingsPage: View {
             }
           }
 
-          Text(viewModel.testFeedback)
+          Text(viewModel.testNotificationState.feedback)
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
           Text("系统是否显示横幅取决于 macOS 的通知与专注模式设置；同一下课瞬间的“下课”和“课间开始”自动合并为一条。")
