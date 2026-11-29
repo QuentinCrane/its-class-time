@@ -545,16 +545,23 @@ final class Services: ObservableObject, @unchecked Sendable {
     return true
   }
 
-  func setActiveWeekdays(_ weekdays: [Int], error: inout String) -> Bool {
+  func updateActiveWeekdays(
+    for templateId: String, error: inout String, _ update: (inout [Int]) -> Void
+  ) -> Bool {
     error = ""
     lock.lock()
-    guard let idx = configStorage.templates.firstIndex(
-      where: { $0.id == configStorage.selectedTemplateId }
-    ) else {
+    guard configStorage.selectedTemplateId == templateId else {
+      lock.unlock()
+      error = "所选模板已变更，请重新选择重复星期。"
+      return false
+    }
+    guard let idx = configStorage.templates.firstIndex(where: { $0.id == templateId }) else {
       lock.unlock()
       error = "找不到当前模板"
       return false
     }
+    var weekdays = configStorage.templates[idx].activeWeekdays
+    update(&weekdays)
     let uniqueSorted = Array(Set(weekdays.filter { (1...7).contains($0) })).sorted()
     guard configStorage.templates[idx].activeWeekdays != uniqueSorted else {
       lock.unlock()

@@ -1233,11 +1233,12 @@ private struct ScheduleSettingsPage: View {
           ForEach(1...7, id: \.self) { day in
             let active = template.isActive(on: day)
             Toggle(Formatters.weekdayLabel(day), isOn: Binding(
-              get: { active },
+              get: { findTemplate(services.config, id: template.id)?.isActive(on: day) ?? false },
               set: { enabled in
-                var days = template.activeWeekdays.filter { $0 != day }
-                if enabled { days.append(day) }
-                saveWeekdays(days)
+                saveWeekdays(for: template.id) { days in
+                  days.removeAll { $0 == day }
+                  if enabled { days.append(day) }
+                }
               }
             ))
             .toggleStyle(.button)
@@ -1245,17 +1246,18 @@ private struct ScheduleSettingsPage: View {
           }
         }
         HStack {
-          Button("周一至周五") { saveWeekdays(Array(1...5)) }
-          Button("周末") { saveWeekdays([6, 7]) }
-          Button("每天") { saveWeekdays(Array(1...7)) }
+          Button("周一至周五") { saveWeekdays(for: template.id) { $0 = Array(1...5) } }
+          Button("周末") { saveWeekdays(for: template.id) { $0 = [6, 7] } }
+          Button("每天") { saveWeekdays(for: template.id) { $0 = Array(1...7) } }
         }
       }
     }
   }
 
-  private func saveWeekdays(_ days: [Int]) {
+  private func saveWeekdays(for templateId: String, _ update: (inout [Int]) -> Void) {
+    guard !viewModel.viewingTodayPlan else { return }
     var error = ""
-    if services.setActiveWeekdays(days, error: &error) {
+    if services.updateActiveWeekdays(for: templateId, error: &error, update) {
       viewModel.noticeText = ""
       viewModel.noticeIsError = false
     } else {
