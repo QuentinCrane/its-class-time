@@ -540,6 +540,14 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
     return value
   }
 
+  private var parsedStart: TimeOfDay? {
+    TimeOfDay.parse(startText.trimmingCharacters(in: .whitespaces))
+  }
+
+  private var parsedEnd: TimeOfDay? {
+    TimeOfDay.parse(endText.trimmingCharacters(in: .whitespaces))
+  }
+
   var baseSegments: [Segment] {
     let cfg = Services.shared.config
     if scope == .permanent {
@@ -554,9 +562,8 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
   }
 
   var draftSegment: Segment? {
-    guard let start = TimeOfDay.parse(startText.trimmingCharacters(in: .whitespaces)),
-          let end = TimeOfDay.parse(endText.trimmingCharacters(in: .whitespaces)),
-          end.totalMinutes > start.totalMinutes else {
+    guard let start = parsedStart, let end = parsedEnd, let minutes = parsedMinutes,
+          end.totalMinutes - start.totalMinutes == minutes else {
       return nil
     }
     let trimmedName = label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -573,21 +580,23 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
     if scope == .todayOnly && originalDate != nowClock().dateKey {
       return EditOutcome(status: .invalidRange, message: "日期已变化，请重新打开今天的计划后编辑。")
     }
-    let trimmedName = label.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmedName.isEmpty else {
-      return EditOutcome(status: .invalidRange, message: "名称不能为空")
-    }
-    guard let start = TimeOfDay.parse(startText.trimmingCharacters(in: .whitespaces)) else {
+    guard let start = parsedStart else {
       return EditOutcome(status: .invalidRange, message: "开始时间格式应为 HH:mm（00:00–23:59）")
     }
-    guard let end = TimeOfDay.parse(endText.trimmingCharacters(in: .whitespaces)) else {
+    if let minutes = parsedMinutes, start.totalMinutes + minutes >= 24 * 60 {
+      return EditOutcome(status: .invalidDuration, message: "结束时间会超过 23:59，请缩短时长。")
+    }
+    guard let end = parsedEnd else {
       return EditOutcome(status: .invalidRange, message: "结束时间格式应为 HH:mm（00:00–23:59）")
     }
     guard end.totalMinutes > start.totalMinutes else {
       return EditOutcome(status: .invalidRange, message: "结束时间必须晚于开始时间")
     }
-    guard let mins = parsedMinutes, mins == end.totalMinutes - start.totalMinutes else {
-      return EditOutcome(status: .invalidDuration, message: "请输入有效的整分钟时长，并确认结束时间在当天 23:59 之前。")
+    guard let draft = draftSegment else {
+      return EditOutcome(status: .invalidDuration, message: "请输入与起止时间一致的整分钟时长。")
+    }
+    guard !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return EditOutcome(status: .invalidRange, message: "名称不能为空")
     }
 
     let base = baseSegments
@@ -600,26 +609,25 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
       }
       let req = EditRequest(
         segmentId: segmentId,
-        start: start,
-        end: end,
+        start: draft.start,
+        end: draft.end,
         durationMinutes: nil,
-        label: trimmedName,
-        kind: kind,
+        label: draft.label,
+        kind: draft.kind,
         strategy: strategy
       )
       return applyEdit(base, request: req)
     } else {
-      let seg = Segment(id: segmentId, label: trimmedName, kind: kind, start: start, end: end)
-      return insertSegment(base, segment: seg)
+      return insertSegment(base, segment: draft)
     }
   }
 
   var sliderHintText: String {
     let maxInt = Int(sliderRange.upperBound)
     guard let mins = parsedMinutes else {
-      return "请输入 1–1439 之间的整数分钟；滑块每格 5 分钟（范围 5–\(maxInt) 分钟）。"
+      return "请输入 1–1439 之间的整数分钟。滑块每格 5 分钟，范围为 5–\(maxInt) 分钟。"
     }
-    if mins < 5 || mins > maxInt || mins % 5 != 0 {
+    if draftSegment != nil && (mins < 5 || mins > maxInt || mins % 5 != 0) {
       return "将按 \(mins) 分钟保存。拖动滑块可按 5 分钟调整。"
     }
     return "滑块每格 5 分钟，数字框精确到 1 分钟。"
@@ -637,57 +645,35 @@ final class SegmentEditorViewModel: ObservableObject, Identifiable {
 
   func updateMinutesText(_ newText: String) {
     durationText = newText
-    guard let mins = parsedMinutes else { return }
-    // 更新滑块视觉位置，绝不反写 durationText 以免把 121 静默取整成 120！
-    let clamped = min(sliderRange.upperBound, max(sliderRange.lowerBound, Double(mins)))
-    if abs(sliderValue - clamped) >= 0.5 {
-      sliderValue = clamped
-    }
-    if let start = TimeOfDay.parse(startText.trimmingCharacters(in: .whitespaces)),
-       let newEnd = TimeOfDay.fromTotalMinutes(start.totalMinutes + mins) {
-      if endText != newEnd.descriptionText {
-        endText = newEnd.descriptionText
-      }
-    }
+    updateEndFromDuration()
   }
 
   func updateFromSlider(_ rawValue: Double) {
     let snapped = Int((rawValue / 5.0).rounded()) * 5
     sliderValue = Double(snapped)
-    let newDurStr = "\(snapped)"
-    if durationText != newDurStr {
-      durationText = newDurStr
-    }
-    if let start = TimeOfDay.parse(startText.trimmingCharacters(in: .whitespaces)),
-       let newEnd = TimeOfDay.fromTotalMinutes(start.totalMinutes + snapped) {
-      if endText != newEnd.descriptionText {
-        endText = newEnd.descriptionText
-      }
-    }
+    updateMinutesText("\(snapped)")
   }
 
   func updateStartText(_ newText: String) {
     startText = newText
-    // 改变开始时间时，按用户输入的持续分钟重算结束时间（若结束时间无效或同步更新时长）
-    guard let start = TimeOfDay.parse(newText.trimmingCharacters(in: .whitespaces)) else {
-      return
+    updateEndFromDuration()
+  }
+
+  private func updateEndFromDuration() {
+    guard let start = parsedStart, let minutes = parsedMinutes,
+          let end = TimeOfDay.fromTotalMinutes(start.totalMinutes + minutes) else { return }
+    if endText != end.descriptionText {
+      endText = end.descriptionText
     }
-    if let mins = parsedMinutes, let newEnd = TimeOfDay.fromTotalMinutes(start.totalMinutes + mins) {
-      if endText != newEnd.descriptionText {
-        endText = newEnd.descriptionText
-      }
-    } else if let end = TimeOfDay.parse(endText.trimmingCharacters(in: .whitespaces)),
-              end.totalMinutes > start.totalMinutes {
-      let mins = end.totalMinutes - start.totalMinutes
-      durationText = "\(mins)"
-      sliderValue = min(sliderRange.upperBound, max(sliderRange.lowerBound, Double(mins)))
+    let clamped = min(sliderRange.upperBound, max(sliderRange.lowerBound, Double(minutes)))
+    if sliderValue != clamped {
+      sliderValue = clamped
     }
   }
 
   func updateEndText(_ newText: String) {
     endText = newText
-    guard let start = TimeOfDay.parse(startText.trimmingCharacters(in: .whitespaces)),
-          let end = TimeOfDay.parse(newText.trimmingCharacters(in: .whitespaces)),
+    guard let start = parsedStart, let end = parsedEnd,
           end.totalMinutes > start.totalMinutes else {
       return
     }
