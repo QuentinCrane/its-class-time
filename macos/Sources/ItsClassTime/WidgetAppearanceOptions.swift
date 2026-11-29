@@ -55,6 +55,45 @@ struct WidgetAppearanceOptions: View {
     )
   }
 
+  private func styleGallery<Style: Hashable>(
+    _ title: String, view: PresentationSettings.ViewMode,
+    field: WritableKeyPath<WidgetStyle, Style>, choices: [(title: String, value: Style)]
+  ) -> some View {
+    let selection = styleBinding(field)
+    let variants = choices.map { choice in
+      var sample = WidgetStyle()
+      if view == .bar { sample.barLengthDip = PresentationSettings.minBarLength }
+      if view == .ring { sample.ringReadout = .progress }
+      sample[keyPath: field] = choice.value
+      return (title: choice.title, value: choice.value, style: sample)
+    }
+    let tiles = ForEach(variants, id: \.value) { variant in
+      let selected = selection.wrappedValue == variant.value
+      galleryButton(variant.title, selected: selected, action: {
+        if selection.wrappedValue != variant.value { selection.wrappedValue = variant.value }
+      }) {
+        WidgetAppearanceThumbnail(view: view, style: variant.style, now: WidgetExample.styleThumbnailNow)
+          .frame(minWidth: 92, maxWidth: 116)
+          .overlay(alignment: .topTrailing) {
+            if selected {
+              Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            }
+          }
+      }
+    }
+    return VStack(alignment: .leading, spacing: 8) {
+      Text(title).font(.headline)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) { tiles }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], spacing: 8) { tiles }
+      }
+    }
+  }
+
   private func dimension(
     _ title: String, _ field: WritableKeyPath<WidgetStyle, Int>, _ range: ClosedRange<Int>,
     displayedValue: ((PresentationSettings) -> Int)? = nil
@@ -89,11 +128,8 @@ struct WidgetAppearanceOptions: View {
       VStack(alignment: .leading, spacing: 12) {
         switch presentation.view {
         case .bar:
-          Picker("长条样式", selection: styleBinding(\.barStyle)) {
-            Text("经典分节").tag(WidgetStyle.BarStyle.classic)
-            Text("色块").tag(WidgetStyle.BarStyle.blocks)
-            Text("细线").tag(WidgetStyle.BarStyle.fineLine)
-          }
+          styleGallery("长条样式", view: .bar, field: \.barStyle,
+                       choices: [("经典分节", .classic), ("色块", .blocks), ("细线", .fineLine)])
           dimension("长条长度", \.barLengthDip, 240...1600) { $0.effectiveBarLength }
           dimension("长条厚度", \.barThicknessDip, 24...60) { $0.style.barThickness(vertical: $0.edge.isSide) }
           dimension("外壳圆角", \.barCornerDip, 0...30) { presentation in
@@ -102,11 +138,8 @@ struct WidgetAppearanceOptions: View {
           }
           dimension("分节间距", \.barGapDip, 0...16)
         case .ring:
-          Picker("圆环样式", selection: styleBinding(\.ringStyle)) {
-            Text("经典圆环").tag(WidgetStyle.RingStyle.classic)
-            Text("刻度仪表").tag(WidgetStyle.RingStyle.instrument)
-            Text("圆角方盘").tag(WidgetStyle.RingStyle.roundedSquare)
-          }
+          styleGallery("圆环样式", view: .ring, field: \.ringStyle,
+                       choices: [("经典圆环", .classic), ("刻度仪表", .instrument), ("圆角方盘", .roundedSquare)])
           dimension("盘面大小", \.ringDiameterDip, 112...256)
           dimension("环线粗细", \.ringStrokeDip, 3...14)
           Picker("中心读数", selection: styleBinding(\.ringReadout)) {
@@ -115,11 +148,8 @@ struct WidgetAppearanceOptions: View {
             Text("结束时间").tag(WidgetStyle.RingReadout.endTime)
           }
         case .screenEdge:
-          Picker("边框样式", selection: styleBinding(\.screenEdgeStyle)) {
-            Text("实线").tag(WidgetStyle.ScreenEdgeStyle.solid)
-            Text("双轨").tag(WidgetStyle.ScreenEdgeStyle.doubleRail)
-            Text("柔光").tag(WidgetStyle.ScreenEdgeStyle.softLine)
-          }
+          styleGallery("边框样式", view: .screenEdge, field: \.screenEdgeStyle,
+                       choices: [("实线", .solid), ("双轨", .doubleRail), ("柔光", .softLine)])
           dimension("边框粗细", \.screenEdgeThickness, 4...24)
           dimension("离屏幕边缘", \.screenEdgeInsetDip, 0...32)
           if presentation.scope == .allDay {
@@ -200,7 +230,7 @@ struct WidgetAppearanceOptions: View {
             ForEach(WidgetPresets.outfits) { outfit in
               galleryButton(outfit.name, selected: current.view == outfit.view && current.style == outfit.style,
                             action: { viewModel.applyOutfit(outfit) }) {
-                WidgetOutfitThumbnail(outfit: outfit)
+                WidgetAppearanceThumbnail(view: outfit.view, style: outfit.style)
               }
             }
           }
@@ -217,7 +247,7 @@ struct WidgetAppearanceOptions: View {
               ForEach(saved) { Text($0.name).tag($0.name) }
             }
             HStack(spacing: 8) {
-              WidgetOutfitThumbnail(outfit: selected)
+              WidgetAppearanceThumbnail(view: selected.view, style: selected.style)
                 .frame(width: 116)
               Text(outfitViewName(selected.view))
                 .font(.callout)
@@ -392,6 +422,11 @@ private enum WidgetPresets {
 
 enum WidgetExample {
   static let now = WallClock(year: 2026, month: 1, day: 5, hour: 9, minute: 20)
+  static let styleThumbnailNow: WallClock = {
+    var clock = now
+    clock.minute = 23
+    return clock
+  }()
   static let segments: [Segment] = [
     segment("第一节", .focus, 8, 0, 8, 45),
     segment("课间", .shortBreak, 8, 45, 8, 55),

@@ -176,11 +176,15 @@ struct DisplayLivePreviewCard: View {
   }
 }
 
-struct WidgetOutfitThumbnail: View {
-  let outfit: WidgetOutfit
+struct WidgetAppearanceThumbnail: View {
+  let view: PresentationSettings.ViewMode
+  let style: WidgetStyle
+  var now = WidgetExample.now
 
   private var previewPresentation: PresentationSettings {
-    var preview = outfit.applying(to: PresentationSettings())
+    var preview = PresentationSettings()
+    preview.view = view
+    preview.style = style
     preview.visible = true
     preview.flushWithEdge = false
     preview.style.screenEdgeHighlight = false
@@ -190,7 +194,6 @@ struct WidgetOutfitThumbnail: View {
   var body: some View {
     let presentation = previewPresentation
     let segments = WidgetExample.segments
-    let now = WidgetExample.now
     let state = buildWidgetState(segments: segments, now: now, scope: presentation.scope)
     LiveComponentDetailPreview(
       presentation: presentation, segments: segments, state: state, now: now, hovered: true,
