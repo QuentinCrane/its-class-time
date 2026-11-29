@@ -606,12 +606,17 @@ final class Services: ObservableObject, @unchecked Sendable {
     return true
   }
 
-  func clearTodayOverride(dateKey: String, error: inout String) -> Bool {
+  func clearTodayOverride(dateKey: String, matching displayed: DailyOverride, error: inout String) -> Bool {
     error = ""
     lock.lock()
     guard dateKey == nowClock().dateKey else {
       lock.unlock()
       error = Self.staleTodayPlanMessage
+      return false
+    }
+    guard configStorage.dailyOverrides[dateKey] == displayed else {
+      lock.unlock()
+      error = "今日计划已变更，请核对后再撤销。"
       return false
     }
     var next = configStorage

@@ -1079,6 +1079,10 @@ private struct ScheduleSettingsPage: View {
       switch section {
       case .schedule:
         let todaySnapshot = evaluate(todayPlan.segments, now: now)
+        let todayOverride = cfg.dailyOverrides[now.dateKey]
+        let undoHint = todayOverride == nil
+          ? "今天没有临时调整可撤销"
+          : "撤销今天的临时覆盖，恢复按常规模板执行"
         if permanent, let template { weekdayControls(template) }
         SettingsCard {
           VStack(alignment: .leading, spacing: 12) {
@@ -1103,17 +1107,19 @@ private struct ScheduleSettingsPage: View {
             } else {
               groupedSegmentList(displayedSegments, permanent: permanent, planClock: now, planConfig: cfg)
             }
-            if !permanent && todayHasOverride {
-              Button("撤销今日调整") {
-                var error = ""
-                if services.clearTodayOverride(dateKey: now.dateKey, error: &error) {
-                  viewModel.noticeIsError = false
-                  viewModel.noticeText = "已撤销今天的临时调整，恢复按常规模板执行。"
-                } else {
-                  showError(error)
-                }
+            Button("撤销今日调整") {
+              guard let todayOverride else { return }
+              var error = ""
+              if services.clearTodayOverride(dateKey: now.dateKey, matching: todayOverride, error: &error) {
+                viewModel.noticeIsError = false
+                viewModel.noticeText = "已撤销今天的临时调整，恢复按常规模板执行。"
+              } else {
+                showError(error)
               }
             }
+            .disabled(todayOverride == nil)
+            .help(undoHint)
+            .accessibilityHint(undoHint)
           }
         }
       case .timeline:
