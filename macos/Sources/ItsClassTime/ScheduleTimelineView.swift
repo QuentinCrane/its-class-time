@@ -54,6 +54,17 @@ struct InteractiveTimelineView: View {
     Int((Double(x) * 60.0 / max(20.0, model.pxPerHour)).rounded())
   }
 
+  private func blockWidth(for range: TimelineRange, startingAt startX: CGFloat, segmentId: String) -> CGFloat {
+    let durationWidth = xForMinute(range.end) - startX
+    guard durationWidth < 4 else { return durationWidth }
+    // 只有后方留有空隙时，才把短时段补到 4 pt。
+    let followingMinute = segments.first {
+      $0.id != segmentId && $0.start.totalMinutes >= range.end
+    }?.start.totalMinutes ?? 24 * 60
+    let availableWidth = xForMinute(followingMinute) - startX
+    return min(4, availableWidth)
+  }
+
   private func isOverlapping(dragId: String, start: Int, end: Int) -> Bool {
     segments.contains { other in
       other.id != dragId && start < other.end.totalMinutes && other.start.totalMinutes < end
@@ -175,7 +186,7 @@ struct InteractiveTimelineView: View {
               let preview = activePreview?.segmentId == segment.id ? activePreview?.range : nil
               let displayed = preview ?? original
               let startX = xForMinute(displayed.start)
-              let blockWidth = max(16.0, xForMinute(displayed.end) - startX)
+              let width = blockWidth(for: displayed, startingAt: startX, segmentId: segment.id)
               let overlap = preview != nil
                 && isOverlapping(dragId: segment.id, start: displayed.start, end: displayed.end)
 
@@ -184,7 +195,7 @@ struct InteractiveTimelineView: View {
                 planTarget: planTarget,
                 displayStart: displayed.start,
                 displayEnd: displayed.end,
-                width: blockWidth,
+                width: width,
                 isOverlap: overlap,
                 dragPreview: $dragPreview,
                 rangeAfterDrag: { mode, deltaX in
@@ -280,6 +291,7 @@ private struct TimelineSegmentBlockView: View {
   var body: some View {
     let kindColor = WidgetPalette.kindColor(segment.kind)
     let borderColor = isOverlap ? Color.red : kindColor
+    let gripWidth = min(12, width / 3)
     let rangeText: String = {
       let s = TimeOfDay.fromTotalMinutes(displayStart)?.descriptionText ?? segment.start.descriptionText
       let e = TimeOfDay.fromTotalMinutes(displayEnd)?.descriptionText ?? segment.end.descriptionText
@@ -289,35 +301,35 @@ private struct TimelineSegmentBlockView: View {
     HStack(spacing: 0) {
       // 左侧调整把手
       gripBar(color: borderColor)
-        .frame(width: min(12, width * 0.25), height: 54)
+        .frame(width: gripWidth, height: 54)
         .contentShape(Rectangle())
         .highPriorityGesture(dragGesture(.resizeStart, minimumDistance: 2))
 
       // 中间内容与整体移动区
-      VStack(alignment: .leading, spacing: 2) {
+      ZStack(alignment: .leading) {
+        Color.clear
         if width >= 44 {
-          Text(segment.label)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-          Text(rangeText)
-            .font(.system(size: 10.5))
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(segment.label)
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+            Text(rangeText)
+              .font(.system(size: 10.5))
+              .monospacedDigit()
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 2)
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-      .padding(.horizontal, 2)
+      .frame(width: width - 2 * gripWidth, height: 54)
       .contentShape(Rectangle())
       .gesture(dragGesture(.move, minimumDistance: 3))
-      .onTapGesture(count: 2) {
-        onDoubleClick()
-      }
 
       // 右侧调整把手
       gripBar(color: borderColor)
-        .frame(width: min(12, width * 0.25), height: 54)
+        .frame(width: gripWidth, height: 54)
         .contentShape(Rectangle())
         .highPriorityGesture(dragGesture(.resizeEnd, minimumDistance: 2))
     }
@@ -327,9 +339,11 @@ private struct TimelineSegmentBlockView: View {
         .fill(kindColor.opacity(0.22))
         .overlay(
           RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .stroke(borderColor, lineWidth: isOverlap ? 1.8 : 1.1)
+            .strokeBorder(borderColor, lineWidth: min(width / 2, isOverlap ? 1.8 : 1.1))
         )
     )
+    .contentShape(Rectangle())
+    .simultaneousGesture(TapGesture(count: 2).onEnded { onDoubleClick() })
     .help("\(segment.label)  \(rangeText)")
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("时间轴时段 \(segment.label) \(rangeText)")
