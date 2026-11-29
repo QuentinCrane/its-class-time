@@ -1881,6 +1881,7 @@ private struct DisplaySettingsPage: View {
             services.updatePresentation(next)
           }
         ))
+        Toggle("全屏应用时自动隐藏", isOn: presentationBinding(\.hideInFullscreen))
         if presentation.view != .screenEdge {
           Picker("贴边位置", selection: Binding(
             get: { services.config.presentation.edge },

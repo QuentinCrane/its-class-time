@@ -72,8 +72,7 @@ final class VisualAlertController {
     panel.title = title
     panel.isReleasedWhenClosed = false
     panel.level = level
-    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-    panel.collectionBehavior.insert(hideInFullscreen ? .fullScreenNone : .fullScreenAuxiliary)
+    panel.collectionBehavior = DisplayCatalog.panelBehavior(hideInFullscreen: hideInFullscreen)
     panel.isOpaque = false
     panel.backgroundColor = .clear
     panel.hidesOnDeactivate = false
@@ -148,8 +147,18 @@ final class VisualAlertController {
     panel.alphaValue = reduceMotion ? 1 : 0
     panel.orderFrontRegardless()
     if reduceMotion {
-      scheduleClockEnd()
+      if !target.contains(NSEvent.mouseLocation) { scheduleClockEnd() }
     } else {
+      host.wantsLayer = true
+      var perspective = CATransform3DIdentity
+      perspective.m34 = -1 / 450
+      let tilted = CATransform3DRotate(perspective, 0.48, 1, 0, 0)
+      let turn = CABasicAnimation(keyPath: "transform")
+      turn.fromValue = NSValue(caTransform3D: CATransform3DScale(tilted, 0.82, 0.82, 1))
+      turn.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+      turn.duration = 0.42
+      turn.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      host.layer?.add(turn, forKey: "clockEntrance")
       NSAnimationContext.runAnimationGroup({ context in
         context.duration = 0.42
         context.timingFunction = CAMediaTimingFunction(name: .easeOut)

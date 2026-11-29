@@ -38,6 +38,11 @@ enum DisplayCatalog {
     presentation.usesFullDisplay ? screen.frame : screen.visibleFrame
   }
 
+  static func panelBehavior(hideInFullscreen: Bool) -> NSWindow.CollectionBehavior {
+    [.canJoinAllSpaces, .stationary, .ignoresCycle,
+     hideInFullscreen ? .fullScreenNone : .fullScreenAuxiliary]
+  }
+
   static func hasFullscreenWindow(on screen: NSScreen) -> Bool {
     guard let top = primaryScreen?.frame.maxY,
           let windows = CGWindowListCopyWindowInfo(

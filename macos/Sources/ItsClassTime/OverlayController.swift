@@ -75,6 +75,7 @@ final class OverlayController {
   private var displayedView: PresentationSettings.ViewMode?
   private var displayedEdge: PresentationSettings.Edge?
   private var displayedCollapsed: Bool?
+  private var suppressedForFullscreen = false
   private var isTransitioning: Bool = false
   private var transitionGeneration: Int = 0
   private var hoveredSegmentId: String?
@@ -109,6 +110,14 @@ final class OverlayController {
         self?.refreshGlassSurface()
       }
     }
+    for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+      NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        Task { @MainActor in
+          guard let self, self.isVisible, Services.shared.config.presentation.hideInFullscreen else { return }
+          self.applyPresentation(animate: false)
+        }
+      }
+    }
   }
 
   func close() {
@@ -140,7 +149,7 @@ final class OverlayController {
     )
     panel.title = "ClassTime Overlay"
     panel.level = .floating
-    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    panel.collectionBehavior = DisplayCatalog.panelBehavior(hideInFullscreen: false)
     panel.isOpaque = false
     panel.backgroundColor = .clear
     panel.hasShadow = true
@@ -173,7 +182,7 @@ final class OverlayController {
     )
     dPanel.title = "ClassTime Detail"
     dPanel.level = .floating
-    dPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    dPanel.collectionBehavior = DisplayCatalog.panelBehavior(hideInFullscreen: false)
     dPanel.isOpaque = false
     dPanel.backgroundColor = .clear
     dPanel.hasShadow = true
@@ -203,13 +212,18 @@ final class OverlayController {
 
   func hideOverlay() {
     isVisible = false
+    suppressedForFullscreen = false
+    orderOutPanels()
+    stopTimer()
+  }
+
+  private func orderOutPanels() {
     transitionGeneration &+= 1
     isTransitioning = false
     displayedView = nil
     displayedEdge = nil
     displayedCollapsed = nil
     cancelCollapseTimer()
-    stopTimer()
     hideDetail()
     mainPanel?.alphaValue = 1.0
     mainPanel?.orderOut(nil)
@@ -219,22 +233,15 @@ final class OverlayController {
 
   func applyPresentation(animate: Bool = true) {
     let pres = Services.shared.config.presentation
-    guard isVisible && pres.visible else {
-      transitionGeneration &+= 1
-      isTransitioning = false
-      displayedView = nil
-      displayedEdge = nil
-      displayedCollapsed = nil
-      mainPanel?.alphaValue = 1.0
-      mainPanel?.orderOut(nil)
-      screenEdgePanel?.alphaValue = 1.0
-      screenEdgePanel?.orderOut(nil)
-      hideDetail()
-      stopTimer()
-      return
-    }
+    guard isVisible && pres.visible else { hideOverlay(); return }
 
     startTimer()
+    let behavior = DisplayCatalog.panelBehavior(hideInFullscreen: pres.hideInFullscreen)
+    mainPanel?.collectionBehavior = behavior
+    detailPanel?.collectionBehavior = behavior
+    screenEdgePanel?.collectionBehavior = behavior
+    guard !shouldSuppress(pres) else { return }
+    suppressedForFullscreen = false
     mainPanel?.allowFullScreenFrame = pres.usesFullDisplay
     let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     let prevView = displayedView
@@ -450,7 +457,16 @@ final class OverlayController {
   }
 
   func applyState() {
-    guard isVisible && Services.shared.config.presentation.visible else { return }
+    let pres = Services.shared.config.presentation
+    guard isVisible && pres.visible else { return }
+    if shouldSuppress(pres) {
+      onDisplayTick?()
+      return
+    }
+    if suppressedForFullscreen {
+      applyPresentation(animate: false)
+      return
+    }
     Services.shared.tickSnapshotOnly()
     onDisplayTick?()
 
@@ -460,7 +476,6 @@ final class OverlayController {
     stateModel.collapsed = edgeCollapsed
     stateModel.reload()
 
-    let pres = Services.shared.config.presentation
     if pres.view == .screenEdge {
       refreshScreenEdge()
       return
@@ -484,6 +499,20 @@ final class OverlayController {
     if hoveredSegmentId != nil {
       refreshDetailData()
     }
+  }
+
+  private func shouldSuppress(_ presentation: PresentationSettings) -> Bool {
+    guard presentation.hideInFullscreen,
+          let screen = DisplayCatalog.findScreen(id: presentation.monitorId),
+          DisplayCatalog.hasFullscreenWindow(on: screen) else { return false }
+    if !suppressedForFullscreen {
+      suppressedForFullscreen = true
+      pointerDown = false
+      isDragging = false
+      pressCount = 0
+      orderOutPanels()
+    }
+    return true
   }
 
   private func refreshGlassSurface() {
@@ -585,7 +614,7 @@ final class OverlayController {
       )
       sPanel.title = "ClassTime Screen Edge"
       sPanel.level = .statusBar
-      sPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+      sPanel.collectionBehavior = DisplayCatalog.panelBehavior(hideInFullscreen: pres.hideInFullscreen)
       sPanel.isOpaque = false
       sPanel.backgroundColor = .clear
       sPanel.hasShadow = false
