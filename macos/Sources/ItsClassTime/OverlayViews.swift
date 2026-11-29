@@ -494,16 +494,17 @@ struct FloatingRingView: View {
   var body: some View {
     let readout = computeReadout()
     let progress = model.snapshot.current == nil ? 0 : model.snapshot.progress
-    let ringColor = model.accentColor(highContrast: contrast == .increased)
-    let colors = contrast == .increased ? WidgetColors() : model.style.colors
+    let style = model.style
+    let highContrast = contrast == .increased
+    let ringColor = model.accentColor(highContrast: highContrast)
+    let colors = highContrast ? WidgetColors() : style.colors
     let ink = WidgetPalette.ink(colors, background: .ringBackground)
-    let stroke = CGFloat(model.style.ringStrokeDip)
-    let square = model.style.ringStyle == .roundedSquare
+    let trackColor = WidgetPalette.color(fromHex: colors[.trackColor]) ?? ink.opacity(highContrast ? 110.0 / 255 : 32.0 / 255)
+    let square = style.ringStyle == .roundedSquare
 
     GeometryReader { geometry in
       let side = min(geometry.size.width, geometry.size.height)
       let shape = square ? AnyShape(RoundedRectangle(cornerRadius: side * 0.23)) : AnyShape(Circle())
-      let path = WidgetRingPath(square: square)
       ZStack {
         if let background = WidgetPalette.color(fromHex: colors[.ringBackground]) {
           shape.fill(background)
@@ -511,21 +512,20 @@ struct FloatingRingView: View {
           WidgetSurfaceBackground(shape: shape, accent: ringColor, drawsMaterial: model.isPreview)
         }
 
-        if model.style.ringStyle == .instrument {
-          ForEach(0..<24, id: \.self) { tick in
-            Capsule()
-              .fill(ink.opacity(tick.isMultiple(of: 6) ? 0.75 : 0.30))
-              .frame(width: tick.isMultiple(of: 6) ? 1.6 : 0.9, height: 4)
-              .offset(y: -(side / 2 - 8))
-              .rotationEffect(.degrees(Double(tick) * 15))
+        Canvas { context, size in
+          let dial = WidgetRingGeometry(style: style, size: size)
+          let trackStroke = StrokeStyle(lineWidth: dial.strokeWidth, lineJoin: .round)
+          context.stroke(dial.progressPath(fraction: 1), with: .color(trackColor), style: trackStroke)
+          if style.ringStyle == .instrument {
+            context.stroke(dial.tickPath, with: .color(ink.opacity(highContrast ? 1 : 110.0 / 255)),
+                           lineWidth: dial.scale)
+          }
+          if progress > 0 {
+            let progressStroke = StrokeStyle(lineWidth: dial.strokeWidth, lineCap: .round, lineJoin: .round)
+            context.stroke(dial.progressPath(fraction: progress), with: .color(ringColor), style: progressStroke)
           }
         }
-
-        path.stroke(WidgetPalette.color(fromHex: colors[.trackColor]) ?? ink.opacity(0.16), lineWidth: stroke)
-          .padding(model.style.ringStyle == .instrument ? 20 : 14)
-        path.trim(from: 0, to: progress)
-          .stroke(ringColor, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
-          .padding(model.style.ringStyle == .instrument ? 20 : 14)
+        .allowsHitTesting(false)
 
         VStack(spacing: 2) {
           if !readout.label.isEmpty {
@@ -533,6 +533,7 @@ struct FloatingRingView: View {
               .font(.system(size: max(9, side * 0.077), weight: .medium))
               .foregroundStyle(ink.opacity(0.8))
               .lineLimit(1)
+              .minimumScaleFactor(0.72)
           }
           Text(readout.time)
             .font(.system(size: side * (readout.label.isEmpty ? 0.11 : 0.19), weight: .semibold, design: .rounded))
@@ -546,10 +547,7 @@ struct FloatingRingView: View {
               .font(.system(size: max(9, side * 0.07)))
               .foregroundStyle(ink.opacity(0.8))
               .lineLimit(1)
-          } else if model.muted {
-            Image(systemName: "bell.slash.fill")
-              .font(.system(size: 10))
-              .foregroundStyle(ink.opacity(0.8))
+              .minimumScaleFactor(0.72)
           }
         }
         .padding(.horizontal, side * 0.20)
@@ -587,7 +585,7 @@ struct FloatingRingView: View {
         result.label = "\(title)进度"
         result.time = Formatters.percent(snap.progress)
       case .endTime:
-        result.label = "\(title)结束"
+        result.label = "\(title)结束于"
         result.time = Formatters.clock(current.end)
       }
     } else if let next = snap.next {
@@ -605,31 +603,61 @@ struct FloatingRingView: View {
   }
 }
 
-private struct WidgetRingPath: Shape {
-  let square: Bool
+private struct WidgetRingGeometry {
+  let style: WidgetStyle
+  let size: CGSize
+  private static let designDiameter = CGFloat(WidgetStyle().ringDiameterDip)
 
-  func path(in rect: CGRect) -> Path {
-    if !square {
-      var path = Path()
-      path.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: min(rect.width, rect.height) / 2,
-                  startAngle: .degrees(-90), endAngle: .degrees(270), clockwise: false)
-      return path
-    }
-    let radius = min(rect.width, rect.height) * 0.23
-    let corners = [
-      CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY),
-      CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.minY),
-    ]
+  private var side: CGFloat { min(size.width, size.height) }
+  var scale: CGFloat { side / Self.designDiameter }
+  var strokeWidth: CGFloat { side * CGFloat(style.ringStrokeDip) / CGFloat(max(1, style.ringDiameterDip)) }
+
+  func progressPath(fraction: Double) -> Path {
+    let steps = 96
+    let fraction = min(1, max(0, fraction))
+    let complete = Int(fraction * Double(steps))
+    let inset = style.ringStyle == .roundedSquare ? 15.0 : 13.0
+    let dialInset = max(inset * scale, strokeWidth / 2 + 8 * scale)
+    let instrumentInset = style.ringStyle == .instrument ? 6 * scale : 0
+    let radius = max(0, side / 2 - dialInset - instrumentInset)
     var path = Path()
-    let top = CGPoint(x: rect.midX, y: rect.minY)
-    path.move(to: top)
-    for (index, corner) in corners.enumerated() {
-      let next = corners[(index + 1) % corners.count]
-      path.addArc(tangent1End: corner, tangent2End: next, radius: radius)
+    path.move(to: point(fraction: 0, radius: radius))
+    if complete > 0 {
+      for step in 1...complete {
+        path.addLine(to: point(fraction: Double(step) / Double(steps), radius: radius))
+      }
     }
-    path.addLine(to: top)
-    path.closeSubpath()
+    if Double(complete) < fraction * Double(steps) {
+      path.addLine(to: point(fraction: fraction, radius: radius))
+    }
     return path
+  }
+
+  var tickPath: Path {
+    let radius = max(0, side / 2 - 7.5 * scale)
+    var path = Path()
+    for tick in 0...30 {
+      let fraction = Double(tick) / 30
+      let length = (tick.isMultiple(of: 5) ? 5.0 : 2.5) * scale
+      path.move(to: point(fraction: fraction, radius: radius))
+      path.addLine(to: point(fraction: fraction, radius: max(0, radius - length)))
+    }
+    return path
+  }
+
+  private func point(fraction: Double, radius: CGFloat) -> CGPoint {
+    let instrument = style.ringStyle == .instrument
+    let start = instrument ? 7 * Double.pi / 6 : 0
+    let sweep = instrument ? 5 * Double.pi / 3 : 2 * Double.pi
+    let angle = start + sweep * fraction
+    var x = sin(angle)
+    var y = -cos(angle)
+    if style.ringStyle == .roundedSquare {
+      let scale = pow(pow(x, 6) + pow(y, 6), -1.0 / 6)
+      x *= scale
+      y *= scale
+    }
+    return CGPoint(x: size.width / 2 + CGFloat(x) * radius, y: size.height / 2 + CGFloat(y) * radius)
   }
 }
 
