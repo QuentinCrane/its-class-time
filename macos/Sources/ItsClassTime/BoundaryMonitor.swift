@@ -1,35 +1,25 @@
-// 边界等待线程：按下一边界精确休眠 + 60 秒看门狗兜底，绝不采用 1 秒忙轮询。
-// 启动、唤醒、时区/时钟变化及保存配置后重锚当下时刻，30 秒外过期事件一律跳过。
 import ClassTimeEngine
 import Foundation
 
 struct FiredBatch: Sendable {
-  var events: [BoundaryEvent]
-  var plan: [Segment]
-  var revision: Int
-  var dateKey: String
+  let events: [BoundaryEvent]
+  let revision: Int
+  let date: Date
+  let generation: UInt64
 }
 
 final class BoundaryMonitor: @unchecked Sendable {
-  typealias FireCallback = @Sendable (FiredBatch) -> Void
-
   private let condition = NSCondition()
   private var thread: Thread?
   private var stopping = false
-  private var refreshRequested = false
-  private var onFire: FireCallback?
+  private var sleeping = false
+  private var generation: UInt64 = 0
 
-  func start(_ callback: @escaping FireCallback) {
-    stop()
+  func start(_ onFire: @escaping @Sendable (FiredBatch) -> Void) {
     condition.lock()
-    stopping = false
-    refreshRequested = false
-    onFire = callback
-    condition.unlock()
-
-    let worker = Thread { [weak self] in
-      self?.runLoop()
-    }
+    defer { condition.unlock() }
+    guard thread == nil, !stopping else { return }
+    let worker = Thread { [weak self] in self?.runLoop(onFire) }
     worker.name = "ClassTime.BoundaryMonitor"
     worker.qualityOfService = .utility
     thread = worker
@@ -39,167 +29,105 @@ final class BoundaryMonitor: @unchecked Sendable {
   func stop() {
     condition.lock()
     stopping = true
-    onFire = nil
     condition.broadcast()
     condition.unlock()
-    thread = nil
   }
 
   func requestRefresh() {
     condition.lock()
-    refreshRequested = true
+    generation &+= 1
     condition.broadcast()
     condition.unlock()
   }
 
-  private struct Candidate {
-    var seconds: Int
-    var event: BoundaryEvent
+  func setSleeping(_ sleeping: Bool) {
+    condition.lock()
+    self.sleeping = sleeping
+    generation &+= 1
+    condition.broadcast()
+    condition.unlock()
   }
 
-  private func collectBoundaries(_ segments: [Segment]) -> [Candidate] {
-    let sorted = sortedByStart(segments)
-    var candidates: [Candidate] = []
-    candidates.reserveCapacity(sorted.count * 2)
+  func isCurrent(_ batch: FiredBatch) -> Bool {
+    condition.lock()
+    defer { condition.unlock() }
+    return !stopping && !sleeping && generation == batch.generation
+  }
 
-    var focusOrdinal = 0
-    for segment in sorted {
-      if segment.kind == .focus { focusOrdinal += 1 }
-      let ref = SegmentRef(
-        id: segment.id,
-        label: segment.label,
-        kind: segment.kind,
-        start: segment.start,
-        end: segment.end,
-        focusOrdinal: segment.kind == .focus ? focusOrdinal : 0
-      )
-      candidates.append(
-        Candidate(
-          seconds: segment.start.totalMinutes * 60,
-          event: BoundaryEvent(kind: startBoundaryKind(segment.kind), segment: ref, at: WallClock())
-        )
-      )
-      candidates.append(
-        Candidate(
-          seconds: segment.end.totalMinutes * 60,
-          event: BoundaryEvent(kind: endBoundaryKind(segment.kind), segment: ref, at: WallClock())
-        )
-      )
+  private struct Sample {
+    let instant = ContinuousClock.now
+    let date = Date()
+    let wall: WallClock
+    let timeZone: TimeZone
+
+    init() {
+      timeZone = .current
+      wall = nowClock(at: date, in: timeZone)
     }
 
-    return candidates.enumerated()
-      .sorted { lhs, rhs in
-        if lhs.element.seconds != rhs.element.seconds {
-          return lhs.element.seconds < rhs.element.seconds
-        }
-        return lhs.offset < rhs.offset
-      }
-      .map(\.element)
+    func interrupted(since previous: Sample) -> Bool {
+      let elapsed = previous.instant.duration(to: instant)
+      let wallElapsed = date.timeIntervalSince(previous.date)
+      let components = elapsed.components
+      let realElapsed = Double(components.seconds) + Double(components.attoseconds) / 1e18
+      return elapsed > .seconds(BoundaryWait.watchdog + BoundaryWait.lateTolerance)
+        || abs(realElapsed - wallElapsed) > 2
+        || previous.timeZone.secondsFromGMT(for: previous.date) != timeZone.secondsFromGMT(for: date)
+    }
   }
 
-  private func runLoop() {
-    let anchor = nowClock()
-    var lastCheckedSeconds = anchor.secondsSinceMidnight
-    var activeDate = anchor.dateKey
-    Services.shared.forgetNotificationsForOtherDays(activeDate)
-
-    let lateToleranceSeconds = 30
-    let watchdogSeconds = 60
+  private func runLoop(_ onFire: @escaping @Sendable (FiredBatch) -> Void) {
+    var previous = Sample()
+    var previousGeneration: UInt64 = 0
+    let services = Services.shared
+    services.advanceNotificationDate(previous.wall.dateKey)
 
     while true {
       condition.lock()
-      if stopping {
-        condition.unlock()
-        return
-      }
-      if refreshRequested {
-        refreshRequested = false
-        let current = nowClock()
-        lastCheckedSeconds = current.secondsSinceMidnight
-        activeDate = current.dateKey
-      }
+      while sleeping && !stopping { condition.wait() }
+      let currentGeneration = generation
+      let shouldStop = stopping
       condition.unlock()
+      if shouldStop { return }
 
-      let now = nowClock()
-      let plan = Services.shared.plan(for: now)
-      let candidates = collectBoundaries(plan.segments)
-
-      if now.dateKey != activeDate {
-        activeDate = now.dateKey
-        Services.shared.forgetNotificationsForOtherDays(activeDate)
-        lastCheckedSeconds = 0
-        Services.shared.refresh()
+      let sample = Sample()
+      let now = sample.wall
+      let plan = services.plan(for: now)
+      let newDay = now.dateKey != previous.wall.dateKey
+      let lowerBound = BoundaryWait.lowerBound(
+        previous: previous.wall.secondsSinceMidnight,
+        now: now.secondsSinceMidnight,
+        newDay: newDay,
+        interrupted: currentGeneration != previousGeneration || sample.interrupted(since: previous)
+      )
+      if newDay {
+        services.advanceNotificationDate(now.dateKey)
+        services.refresh()
       }
+      previous = sample
+      previousGeneration = currentGeneration
 
-      let nowSeconds = now.secondsSinceMidnight
-      var due: [Candidate] = []
-      for candidate in candidates {
-        if candidate.seconds <= lastCheckedSeconds || candidate.seconds > nowSeconds {
-          continue
-        }
-        if nowSeconds - candidate.seconds > lateToleranceSeconds {
-          continue
-        }
-        var ev = candidate.event
-        ev.at = WallClock(
-          year: now.year,
-          month: now.month,
-          day: now.day,
-          hour: candidate.seconds / 3600,
-          minute: (candidate.seconds % 3600) / 60,
-          second: candidate.seconds % 60
-        )
-        due.append(Candidate(seconds: candidate.seconds, event: ev))
-      }
-
-      if !due.isEmpty {
-        var freshEvents: [BoundaryEvent] = []
-        for candidate in due {
-          let key = eventKey(
-            dateKey: plan.dateKey,
-            segmentId: candidate.event.segment.id,
-            kind: candidate.event.kind,
-            planRevision: plan.revision
-          )
-          if Services.shared.wasNotified(key) { continue }
-          Services.shared.markNotified(key)
-          freshEvents.append(candidate.event)
-        }
-        if !freshEvents.isEmpty {
-          let batch = FiredBatch(
-            events: freshEvents,
-            plan: plan.segments,
-            revision: plan.revision,
-            dateKey: plan.dateKey
-          )
-          condition.lock()
-          let cb = onFire
-          condition.unlock()
-          cb?(batch)
+      // At most one minute boundary can fall inside the 30-second tolerance.
+      var boundary = now
+      boundary.second = 0
+      if boundary.secondsSinceMidnight > lowerBound, now.second <= BoundaryWait.lateTolerance {
+        let events = eventsAt(plan.segments, now: boundary)
+        if !events.isEmpty {
+          let date = Date(timeIntervalSinceReferenceDate: floor(sample.date.timeIntervalSinceReferenceDate))
+            .addingTimeInterval(-Double(now.second))
+          onFire(FiredBatch(events: events, revision: plan.revision, date: date,
+                            generation: currentGeneration))
         }
       }
 
-      lastCheckedSeconds = nowSeconds
-
-      var waitSeconds = watchdogSeconds
-      for candidate in candidates where candidate.seconds > nowSeconds {
-        let delta = candidate.seconds - nowSeconds
-        if delta < waitSeconds {
-          waitSeconds = max(1, delta)
-        }
-        break
-      }
-
-      let deadline = Date().addingTimeInterval(TimeInterval(waitSeconds))
+      let next = evaluate(plan.segments, now: now).nextBoundary?.secondsSinceMidnight
+      let wait = BoundaryWait.secondsUntilCheck(now: now.secondsSinceMidnight, next: next)
+      let deadline = Date(
+        timeIntervalSinceReferenceDate: floor(sample.date.timeIntervalSinceReferenceDate) + Double(wait)
+      )
       condition.lock()
-      while !stopping && !refreshRequested {
-        if !condition.wait(until: deadline) {
-          break
-        }
-      }
-      if stopping {
-        condition.unlock()
-        return
+      while !stopping && generation == currentGeneration {
+        if !condition.wait(until: deadline) { break }
       }
       condition.unlock()
     }

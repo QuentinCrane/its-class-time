@@ -94,10 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let boundaryMonitor = BoundaryMonitor()
     boundaryMonitor.start { [weak self] batch in
       Task { @MainActor in
-        guard let self, !self.isExiting else { return }
-        NotificationService.shared.showBoundary(events: batch.events)
+        guard let self, self.monitor?.isCurrent(batch) == true else { return }
+        let events = Services.shared.takeFreshEvents(batch)
+        if !events.isEmpty { NotificationService.shared.showBoundary(events: events) }
         Services.shared.refresh()
-        self.applyState(presentationOnly: false)
       }
     }
     monitor = boundaryMonitor
@@ -171,36 +171,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // MARK: - 睡眠唤醒、系统时钟与时区变化监听（重锚当下，不补发旧事件）
 
   private func registerSystemObservers() {
+    guard let monitor else { return }
     let wsCenter = NSWorkspace.shared.notificationCenter
+    wsCenter.addObserver(
+      forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
+    ) { [weak monitor] _ in
+      monitor?.setSleeping(true)
+    }
     wsCenter.addObserver(
       forName: NSWorkspace.didWakeNotification,
       object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      Task { @MainActor in
-        self?.handleClockOrWakeChange()
-      }
+      queue: nil
+    ) { [weak monitor] _ in
+      monitor?.setSleeping(false)
+      Services.shared.refresh()
     }
 
     let nc = NotificationCenter.default
     for name in [
       Notification.Name.NSSystemClockDidChange,
       Notification.Name.NSSystemTimeZoneDidChange,
-      Notification.Name.NSCalendarDayChanged,
     ] {
-      nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        Task { @MainActor in
-          self?.handleClockOrWakeChange()
-        }
+      nc.addObserver(forName: name, object: nil, queue: nil) { [weak monitor] _ in
+        monitor?.requestRefresh()
+        Services.shared.refresh()
       }
     }
-  }
-
-  private func handleClockOrWakeChange() {
-    guard !isExiting else { return }
-    monitor?.requestRefresh()
-    Services.shared.refresh()
-    applyState(presentationOnly: false)
   }
 
   // MARK: - 界面同步与菜单命令

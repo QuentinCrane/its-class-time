@@ -14,15 +14,11 @@ enum SaveScope: Int, CaseIterable {
 struct PlanSnapshot: Sendable {
   var segments: [Segment]
   var revision: Int
-  var dateKey: String
 }
 
-func nowClock() -> WallClock {
+func nowClock(at date: Date = .now, in timeZone: TimeZone = .current) -> WallClock {
   let calendar = Calendar(identifier: .gregorian)
-  let comps = calendar.dateComponents(
-    in: .current,
-    from: Date()
-  )
+  let comps = calendar.dateComponents(in: timeZone, from: date)
   return WallClock(
     year: comps.year ?? 1970,
     month: comps.month ?? 1,
@@ -39,6 +35,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   enum ChangeKind {
     case all
     case presentation
+    case snapshot
   }
 
   private let lock = NSLock()
@@ -120,8 +117,11 @@ final class Services: ObservableObject, @unchecked Sendable {
     }
 
     let today = nowClock().dateKey
+    let previousOverrideCount = configStorage.dailyOverrides.count
     pruneOverrides(&configStorage, keepFromDate: today)
-    bumpRevision(&configStorage)
+    if !loaded || previousOverrideCount != configStorage.dailyOverrides.count {
+      bumpRevision(&configStorage)
+    }
     recomputeLocked()
     guard persistConfigLocked() else {
       lock.unlock()
@@ -195,8 +195,7 @@ final class Services: ObservableObject, @unchecked Sendable {
     let eff = effectiveSegments(configStorage, now: now)
     return PlanSnapshot(
       segments: eff.segments,
-      revision: configStorage.revision,
-      dateKey: now.dateKey
+      revision: configStorage.revision
     )
   }
 
@@ -483,7 +482,7 @@ final class Services: ObservableObject, @unchecked Sendable {
     recomputeLocked()
     lock.unlock()
 
-    notifyChanged(.all)
+    notifyChanged(.snapshot)
   }
 
   func tickSnapshotOnly() {
@@ -504,25 +503,34 @@ final class Services: ObservableObject, @unchecked Sendable {
 
   // —— 通知去重 ——
 
-  func wasNotified(_ key: String) -> Bool {
+  func takeFreshEvents(_ batch: FiredBatch) -> [BoundaryEvent] {
     lock.lock()
     defer { lock.unlock() }
-    return hasFired(runtimeStorage, key: key)
+    let date = Date()
+    let age = date.timeIntervalSince(batch.date)
+    let dateKey = nowClock(at: date).dateKey
+    guard batch.revision == configStorage.revision,
+          age >= 0, age < Double(BoundaryWait.lateTolerance + 1),
+          batch.events.first?.at.dateKey == dateKey else { return [] }
+    let fresh = batch.events.filter { event in
+      let key = eventKey(dateKey: dateKey, segmentId: event.segment.id, kind: event.kind,
+                         planRevision: batch.revision)
+      guard !hasFired(runtimeStorage, key: key) else { return false }
+      markFired(&runtimeStorage, key: key)
+      return true
+    }
+    if !fresh.isEmpty { persistRuntimeLocked() }
+    return fresh
   }
 
-  func markNotified(_ key: String) {
+  func advanceNotificationDate(_ dateKey: String) {
     lock.lock()
-    markFired(&runtimeStorage, key: key)
-    persistRuntimeLocked()
-    lock.unlock()
-  }
-
-  func forgetNotificationsForOtherDays(_ dateKey: String) {
-    lock.lock()
-    runtimeStorage.firedKeys = runtimeStorage.firedKeys.filter { $0.hasPrefix(dateKey) }
+    defer { lock.unlock() }
+    guard runtimeStorage.lastActiveDate != dateKey else { return }
+    // Keep a bounded history across a date change so a clock or time zone reversal
+    // cannot make a previously delivered boundary new again.
     runtimeStorage.lastActiveDate = dateKey
     persistRuntimeLocked()
-    lock.unlock()
   }
 
   // —— 内部辅助 ——

@@ -702,6 +702,15 @@ testConfigRoundtrip(highSchool: highSchool, university: university)
 testTemplateCreation(highSchool: highSchool, university: university)
 testConfigVersions(highSchool: highSchool)
 testTimelineDrag()
+check(BoundaryWait.secondsUntilCheck(now: 86_395, next: nil) == 5, "无日程也在午夜唤醒")
+check(BoundaryWait.secondsUntilCheck(now: 600, next: 620) == 20, "到近处边界时唤醒")
+check(BoundaryWait.secondsUntilCheck(now: 600, next: 1_200) == 60, "远处边界保留低频看门狗")
+check(BoundaryWait.lowerBound(previous: 86_398, now: 0, newDay: true, interrupted: false) == -1,
+      "正常跨日包含零点边界")
+check(BoundaryWait.lowerBound(previous: 86_398, now: 2, newDay: true, interrupted: true) == 2,
+      "唤醒跨日跳过零点边界")
+check(BoundaryWait.lowerBound(previous: 75_000, now: 2, newDay: true, interrupted: false) == 2,
+      "跨日跳变从当前时刻重新定位")
 
 print("\n\(totalChecks) 项检查，\(totalFailures) 项失败")
 if totalFailures > 0 {
