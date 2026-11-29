@@ -315,6 +315,7 @@ final class SettingsViewModel: ObservableObject {
     commitTemplateName()
     addTemplateSheet = AddTemplateViewModel(
       onCreated: { [weak self] message in
+        self?.viewingTodayPlan = false
         self?.syncDraftsFromConfig()
         self?.noticeIsError = false
         self?.noticeText = message
