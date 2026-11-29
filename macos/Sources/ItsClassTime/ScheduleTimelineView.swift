@@ -388,121 +388,130 @@ struct WeeklyTimetableGridView: View {
   private let timeColumnWidth: CGFloat = 52
 
   var body: some View {
-    if segments.isEmpty {
-      Text(permanent ? "模板还没有安排时段。" : "今天没有安排的时段。")
-        .font(.system(size: 12.5))
+    VStack(alignment: .leading, spacing: 8) {
+      Text("选择课表中的时段以打开编辑器。")
+        .font(.system(size: 12))
         .foregroundStyle(.secondary)
-        .padding(.vertical, 8)
-    } else {
-      let firstHour = segments.first!.start.hour
-      let endMinutes = segments.map(\.end.totalMinutes).max() ?? ((firstHour + 1) * 60)
-      let lastHour = max(firstHour + 1, (endMinutes + 59) / 60)
-      let bodyHeight = CGFloat(lastHour - firstHour) * hourHeight
-      let days = permanent ? 7 : 1
+      if let first = segments.first {
+        let firstHour = first.start.hour
+        let endMinutes = segments.map(\.end.totalMinutes).max() ?? first.end.totalMinutes
+        let hours = firstHour..<max(firstHour + 1, (endMinutes + 59) / 60)
+        let bodyHeight = CGFloat(hours.count) * hourHeight
+        let days = permanent ? 7 : 1
+        let minimumWidth: CGFloat = permanent ? 556 : 260
 
-      ScrollView([.horizontal, .vertical], showsIndicators: true) {
-        HStack(alignment: .top, spacing: 0) {
-          // 左侧小时列
-          ZStack(alignment: .topLeading) {
-            Color.clear.frame(width: timeColumnWidth, height: headerHeight + bodyHeight)
-            ForEach(firstHour..<lastHour, id: \.self) { hour in
-              let y = headerHeight + CGFloat(hour - firstHour) * hourHeight
-              Text(String(format: "%02d:00", hour))
-                .font(.system(size: 11.5))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .offset(x: 4, y: y + 2)
-            }
+        GeometryReader { viewport in
+          let gridWidth = max(minimumWidth, viewport.size.width)
+          let dayWidth = (gridWidth - timeColumnWidth) / CGFloat(days)
+          ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            timetableColumns(hours: hours, bodyHeight: bodyHeight, days: days, dayWidth: dayWidth)
           }
-
-          // 各天列
-          ForEach(0..<days, id: \.self) { dayIndex in
-            let weekday = dayIndex + 1
-            let active = !permanent || (schedule?.isActive(on: weekday) ?? false)
-            let heading = permanent
-              ? (active ? Formatters.weekdayLabel(weekday) : "\(Formatters.weekdayLabel(weekday)) · 休息")
-              : "今天  \(todayDateKey)"
-
-            ZStack(alignment: .topLeading) {
-              // 顶部列标题 + 小时横线
-              VStack(spacing: 0) {
-                Text(heading)
-                  .font(.system(size: 12.5, weight: .semibold))
-                  .foregroundStyle(active ? Color.primary : Color.secondary)
-                  .frame(maxWidth: .infinity, alignment: permanent ? .center : .leading)
-                  .padding(.horizontal, 6)
-                  .frame(height: headerHeight)
-
-                ZStack(alignment: .topLeading) {
-                  ForEach(firstHour..<lastHour, id: \.self) { hour in
-                    let y = CGFloat(hour - firstHour) * hourHeight
-                    Rectangle()
-                      .fill(Color.primary.opacity(0.10))
-                      .frame(height: 1)
-                      .offset(y: y)
-                  }
-
-                  if active {
-                    ForEach(segments) { seg in
-                      let startOffset = CGFloat(seg.start.totalMinutes - firstHour * 60) * hourHeight / 60.0
-                      let durationHeight = CGFloat(seg.durationMinutes) * hourHeight / 60.0
-                      // 一分钟不足 1 pt，按钮仍需留在本时段内。
-                      let blockHeight = min(durationHeight, max(1.0, durationHeight - 1.0))
-                      let kindColor = WidgetPalette.kindColor(seg.kind)
-                      let time = Formatters.range(seg)
-                      let caption = permanent
-                        ? seg.label
-                        : "\(seg.label)  ·  \(time)"
-
-                      Button {
-                        onEditSegment(seg)
-                      } label: {
-                        HStack {
-                          if durationHeight >= 19 {
-                            Text(caption)
-                              .font(.system(size: 11.5, weight: .medium))
-                              .foregroundStyle(.primary)
-                              .lineLimit(1)
-                              .truncationMode(.tail)
-                          }
-                          Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 5)
-                        .frame(maxWidth: .infinity, minHeight: blockHeight, maxHeight: blockHeight)
-                        .background(
-                          RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(kindColor.opacity(0.24))
-                            .overlay(
-                              RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(kindColor.opacity(0.45), lineWidth: 0.7)
-                            )
-                        )
-                        .contentShape(Rectangle())
-                      }
-                      .buttonStyle(.plain)
-                      .padding(.horizontal, 3)
-                      .offset(y: startOffset)
-                      .help("\(seg.label)  \(time)")
-                      .accessibilityLabel("课表编辑 \(heading)  \(seg.label)  \(time)")
-                    }
-                  }
-                }
-                .frame(height: bodyHeight, alignment: .topLeading)
-              }
-              .overlay(alignment: .leading) {
-                Rectangle()
-                  .fill(Color.primary.opacity(0.10))
-                  .frame(width: 1)
-                  .padding(.top, headerHeight)
-              }
-            }
-            .frame(minWidth: permanent ? 88 : 300, maxWidth: .infinity)
-          }
+          .accessibilityLabel("课表预览")
         }
-        .frame(minWidth: permanent ? 668 : 352)
+        .frame(height: min(430, headerHeight + bodyHeight))
+      } else {
+        Text(permanent ? "模板还没有安排时段。" : "今天没有安排的时段。")
+          .font(.system(size: 12.5))
+          .foregroundStyle(.secondary)
+          .padding(.vertical, 8)
       }
-      .frame(maxHeight: 420)
-      .accessibilityLabel("课表预览")
+    }
+  }
+
+  private func timetableColumns(
+    hours: Range<Int>, bodyHeight: CGFloat, days: Int, dayWidth: CGFloat
+  ) -> some View {
+    HStack(alignment: .top, spacing: 0) {
+      ZStack(alignment: .topLeading) {
+        Color.clear.frame(width: timeColumnWidth, height: headerHeight + bodyHeight)
+        ForEach(hours, id: \.self) { hour in
+          let y = headerHeight + CGFloat(hour - hours.lowerBound) * hourHeight
+          Text(String(format: "%02d:00", hour))
+            .font(.system(size: 11.5))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .offset(x: 4, y: y + 2)
+        }
+      }
+
+      ForEach(0..<days, id: \.self) { dayIndex in
+        let weekday = dayIndex + 1
+        let active = !permanent || (schedule?.isActive(on: weekday) ?? false)
+        let heading = permanent
+          ? (active ? Formatters.weekdayLabel(weekday) : "\(Formatters.weekdayLabel(weekday)) · 休息")
+          : "今天  \(todayDateKey)"
+
+        VStack(spacing: 0) {
+          Text(heading)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(active ? Color.primary : Color.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: permanent ? .center : .leading)
+            .padding(.horizontal, 4)
+            .frame(height: headerHeight)
+
+          ZStack(alignment: .topLeading) {
+            ForEach(hours, id: \.self) { hour in
+              let y = CGFloat(hour - hours.lowerBound) * hourHeight
+              Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(height: 1)
+                .offset(y: y)
+            }
+
+            if active {
+              ForEach(segments) { seg in
+                let startOffset = CGFloat(seg.start.totalMinutes - hours.lowerBound * 60) * hourHeight / 60.0
+                let durationHeight = CGFloat(seg.durationMinutes) * hourHeight / 60.0
+                // 一分钟不足 1 pt，按钮仍需留在本时段内。
+                let blockHeight = min(durationHeight, max(1.0, durationHeight - 1.0))
+                let kindColor = WidgetPalette.kindColor(seg.kind)
+                let time = Formatters.range(seg)
+                let caption = permanent ? seg.label : "\(seg.label)  ·  \(time)"
+
+                Button {
+                  onEditSegment(seg)
+                } label: {
+                  HStack {
+                    if durationHeight >= 19 {
+                      Text(caption)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 0)
+                  }
+                  .padding(.horizontal, 5)
+                  .frame(maxWidth: .infinity, minHeight: blockHeight, maxHeight: blockHeight)
+                  .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                      .fill(kindColor.opacity(0.24))
+                      .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                          .strokeBorder(kindColor.opacity(0.45), lineWidth: 0.7)
+                      )
+                  )
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 3)
+                .offset(y: startOffset)
+                .help("\(seg.label)  \(time)")
+                .accessibilityLabel("课表编辑 \(heading)  \(seg.label)  \(time)")
+              }
+            }
+          }
+          .frame(height: bodyHeight, alignment: .topLeading)
+        }
+        .frame(width: dayWidth)
+        .overlay(alignment: .leading) {
+          Rectangle()
+            .fill(Color.primary.opacity(0.10))
+            .frame(width: 1)
+            .padding(.top, headerHeight)
+        }
+      }
     }
   }
 }
