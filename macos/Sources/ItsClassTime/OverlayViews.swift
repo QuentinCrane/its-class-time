@@ -377,14 +377,17 @@ struct FloatingBarView: View {
 
   @ViewBuilder
   private func segmentsContent(size: CGSize) -> some View {
-    let inset: CGFloat = min(16, (isVertical ? size.height : size.width) / 5)
+    let axisLength = isVertical ? size.height : size.width
+    // 桌面长条为外框多留 1 pt，设置预览会将整条轨道等比缩小。
+    let inset: CGFloat = min(model.isPreview ? 17 : 18, axisLength / 5)
     let segments = model.visibleSegments
+    let count = CGFloat(segments.count)
     let totalMinutes = max(1, segments.reduce(0) { $0 + max(1, $1.durationMinutes) })
-    let contentLen = max(1.0, (isVertical ? size.height : size.width) - 2 * inset)
-    let gap = min(CGFloat(model.style.barGapDip), contentLen / max(1.0, 2.0 * CGFloat(segments.count)))
-    let available = max(1.0, contentLen - gap * CGFloat(max(0, segments.count - 1)))
-    let minLen = min(isVertical ? 4.0 : 6.0, available / max(1.0, 2.0 * CGFloat(segments.count)))
-    let weighted = max(0.0, available - minLen * CGFloat(segments.count))
+    let contentLength = max(1, axisLength - 2 * inset)
+    let gap = min(CGFloat(model.style.barGapDip), contentLength / (2 * count))
+    let available = contentLength - gap * (count - 1)
+    let minimumLength = min(isVertical ? 4.0 : 6.0, available / (2 * count))
+    let weightedLength = available - minimumLength * count
 
     let layout = isVertical
       ? AnyLayout(VStackLayout(spacing: gap))
@@ -392,7 +395,7 @@ struct FloatingBarView: View {
 
     layout {
       ForEach(segments) { segment in
-        let length = minLen + weighted * CGFloat(max(1, segment.durationMinutes)) / CGFloat(totalMinutes)
+        let length = minimumLength + weightedLength * CGFloat(max(1, segment.durationMinutes)) / CGFloat(totalMinutes)
         let progress = segmentProgress(segment)
         let isCurrent = (model.snapshot.current?.id == segment.id)
         let isHovered = (model.hoveredSegmentId == segment.id)
@@ -437,14 +440,14 @@ private struct SegmentBarPiece: View {
   let onHover: ((Bool, CGRect) -> Void)?
 
   var body: some View {
+    let shortBreak = segment.kind == .shortBreak
     let normalThickness: CGFloat = switch variant {
-    case .classic: min(8, crossAxis / 3)
-    case .blocks: max(4, crossAxis - 12)
-    case .fineLine: 3
+    case .classic: shortBreak ? 5 : 8
+    case .blocks: crossAxis * (shortBreak ? 0.39 : 0.63)
+    case .fineLine: shortBreak ? 2.5 : 4
     }
-    let baseThickness = segment.kind == .shortBreak ? normalThickness * 0.65 : normalThickness
-    let thickness: CGFloat = isHovered ? (baseThickness + 1.5) : baseThickness
-    let radius = min(min(length, thickness) / 2, variant == .blocks ? 4 : .infinity)
+    let thickness = min(crossAxis, normalThickness + (isHovered ? 1.5 : 0))
+    let radius = min(min(length, thickness) / 2, variant == .blocks ? 3 : .infinity)
     let filled = max(0.0, min(length, length * CGFloat(progress)))
 
     ZStack(alignment: vertical ? .top : .leading) {
@@ -462,7 +465,7 @@ private struct SegmentBarPiece: View {
           height: vertical ? length : thickness
         )
 
-      if filled > 0.2 {
+      if filled > 0 {
         RoundedRectangle(cornerRadius: min(filled / 2, radius), style: .continuous)
           .fill(color)
           .frame(
