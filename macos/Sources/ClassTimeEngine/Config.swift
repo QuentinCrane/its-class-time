@@ -58,15 +58,36 @@ public struct PresentationSettings: Equatable, Sendable {
   public var visible: Bool = true
   public var autoHideAtEdge: Bool = false
   public var flushWithEdge: Bool = true
-  public var screenEdgeThickness: Int = defaultScreenEdgeThickness
-  public var screenEdgeColors: ScreenEdgeColors = .schedule
-  public var barLengthDip: Int = defaultBarLength
+  public var hideInFullscreen = false
+  // Legacy macOS configurations use the full display only for the perimeter.
+  public var coverTaskbar: Bool?
+  public var style = WidgetStyle()
   public var timelineSnapMinutes: Int = 5
-  // 长条背景色，"RRGGBB" 十六进制字符串；空表示跟随系统/液态玻璃背景。
-  public var barBackground: String = ""
   public var monitorId: String = ""
   public var offsetX: Int = 0
   public var offsetY: Int = 12
+
+  public var usesFullDisplay: Bool { coverTaskbar ?? (view == .screenEdge) }
+
+  public var screenEdgeThickness: Int {
+    get { style.screenEdgeThickness }
+    set { style.screenEdgeThickness = newValue }
+  }
+
+  public var screenEdgeColors: ScreenEdgeColors {
+    get { style.screenEdgeColors }
+    set { style.screenEdgeColors = newValue }
+  }
+
+  public var barLengthDip: Int {
+    get { style.barLengthDip }
+    set { style.barLengthDip = newValue }
+  }
+
+  public var barBackground: String {
+    get { style.colors[.barBackground] }
+    set { style.colors[.barBackground] = newValue }
+  }
 
   public var effectiveBarLength: Int {
     if barLengthDip != Self.defaultBarLength {
@@ -103,6 +124,7 @@ public struct AppConfig: Equatable, Sendable {
   public var templates: [Schedule] = []
   public var dailyOverrides: [String: DailyOverride] = [:]
   public var presentation: PresentationSettings = PresentationSettings()
+  public var widgetOutfits: [WidgetOutfit] = []
   public var notifications: NotificationSettings = NotificationSettings()
   public var launchAtLogin: Bool = false
 
@@ -393,31 +415,14 @@ public func parseConfig(_ text: String, error: inout String) -> AppConfig? {
     if let flush = pres["flushWithEdge"] {
       config.presentation.flushWithEdge = boolFromAny(flush, fallback: true)
     }
-    if let rawThickness = intFromAny(pres["screenEdgeThickness"]) {
-      config.presentation.screenEdgeThickness = min(
-        PresentationSettings.maxScreenEdgeThickness,
-        max(PresentationSettings.minScreenEdgeThickness, rawThickness)
-      )
+    config.presentation.hideInFullscreen = boolFromAny(pres["hideInFullscreen"], fallback: false)
+    if let cover = pres["coverTaskbar"] {
+      config.presentation.coverTaskbar = boolFromAny(cover, fallback: false)
     }
-    if let colors = pres["screenEdgeColors"] as? String {
-      config.presentation.screenEdgeColors = (colors == "current_state")
-        ? .currentState
-        : .schedule
-    }
-    if let rawBarLength = intFromAny(pres["barLengthDip"]) {
-      config.presentation.barLengthDip = (rawBarLength == PresentationSettings.defaultBarLength)
-        ? rawBarLength
-        : min(PresentationSettings.maxBarLength, max(PresentationSettings.minBarLength, rawBarLength))
-    }
+    config.presentation.style = readWidgetStyle(pres)
     if let rawSnap = intFromAny(pres["timelineSnapMinutes"]) {
       if rawSnap == 1 || rawSnap == 5 || rawSnap == 15 {
         config.presentation.timelineSnapMinutes = rawSnap
-      }
-    }
-    if let bg = pres["barBackground"] as? String {
-      // 只接受合法的 RRGGBB；无效值按“跟随系统”处理，不让整份配置失败。
-      if isValidHexColor(bg) {
-        config.presentation.barBackground = bg
       }
     }
     if let monitor = pres["monitorId"] as? String {
@@ -425,6 +430,19 @@ public func parseConfig(_ text: String, error: inout String) -> AppConfig? {
     }
     if let ox = intFromAny(pres["offsetX"]) { config.presentation.offsetX = ox }
     if let oy = intFromAny(pres["offsetY"]) { config.presentation.offsetY = oy }
+  }
+
+  if let outfits = root["widgetOutfits"] as? [Any] {
+    var names: Set<String> = []
+    for rawItem in outfits {
+      guard config.widgetOutfits.count < WidgetOutfit.maxSaved else { break }
+      guard let item = rawItem as? [String: Any],
+            let rawName = item["name"] as? String, let name = WidgetOutfit.cleanedName(rawName),
+            let rawView = item["view"] as? String,
+            let view = PresentationSettings.ViewMode(rawValue: rawView),
+            let style = item["style"] as? [String: Any], names.insert(name).inserted else { continue }
+      config.widgetOutfits.append(WidgetOutfit(name: name, view: view, style: readWidgetStyle(style)))
+    }
   }
 
   if let notif = root["notifications"] as? [String: Any] {
@@ -460,13 +478,62 @@ public func parseConfig(_ text: String) -> AppConfig? {
   return parseConfig(text, error: &ignored)
 }
 
+private let widgetDimensions: [(String, WritableKeyPath<WidgetStyle, Int>, ClosedRange<Int>)] = [
+  ("barLengthDip", \.barLengthDip, PresentationSettings.minBarLength...PresentationSettings.maxBarLength),
+  ("barThicknessDip", \.barThicknessDip, 24...60),
+  ("barCornerDip", \.barCornerDip, 0...30),
+  ("barGapDip", \.barGapDip, 0...16),
+  ("ringDiameterDip", \.ringDiameterDip, 112...256),
+  ("ringStrokeDip", \.ringStrokeDip, 3...14),
+  ("screenEdgeThickness", \.screenEdgeThickness,
+   PresentationSettings.minScreenEdgeThickness...PresentationSettings.maxScreenEdgeThickness),
+  ("screenEdgeInsetDip", \.screenEdgeInsetDip, 0...32),
+]
+
+private func readWidgetStyle(_ source: [String: Any]) -> WidgetStyle {
+  var style = WidgetStyle()
+  style.barStyle = WidgetStyle.BarStyle(rawValue: source["barStyle"] as? String ?? "") ?? .classic
+  style.ringStyle = WidgetStyle.RingStyle(rawValue: source["ringStyle"] as? String ?? "") ?? .classic
+  style.ringReadout = WidgetStyle.RingReadout(rawValue: source["ringReadout"] as? String ?? "") ?? .remaining
+  style.screenEdgeStyle = WidgetStyle.ScreenEdgeStyle(rawValue: source["screenEdgeStyle"] as? String ?? "") ?? .solid
+  style.screenEdgeColors = PresentationSettings.ScreenEdgeColors(
+    rawValue: source["screenEdgeColors"] as? String ?? ""
+  ) ?? .schedule
+  style.screenEdgeGradient = boolFromAny(source["screenEdgeGradient"], fallback: true)
+  style.screenEdgeHighlight = boolFromAny(source["screenEdgeHighlight"], fallback: true)
+  for (name, field, limits) in widgetDimensions {
+    if let value = intFromAny(source[name]), value != style[keyPath: field] {
+      style[keyPath: field] = min(limits.upperBound, max(limits.lowerBound, value))
+    }
+  }
+  for field in WidgetColors.Field.allCases {
+    style.colors[field] = source[field.rawValue] as? String ?? ""
+  }
+  return style
+}
+
+private func widgetStyleObject(_ style: WidgetStyle) -> [String: Any] {
+  var object: [String: Any] = [
+    "barStyle": style.barStyle.rawValue,
+    "ringStyle": style.ringStyle.rawValue,
+    "ringReadout": style.ringReadout.rawValue,
+    "screenEdgeStyle": style.screenEdgeStyle.rawValue,
+    "screenEdgeColors": style.screenEdgeColors.rawValue,
+    "screenEdgeGradient": style.screenEdgeGradient,
+    "screenEdgeHighlight": style.screenEdgeHighlight,
+  ]
+  for (name, field, _) in widgetDimensions { object[name] = style[keyPath: field] }
+  for field in WidgetColors.Field.allCases { object[field.rawValue] = style.colors[field] }
+  return object
+}
+
 public func serializeConfig(_ config: AppConfig) -> String {
   var overrides: [String: Any] = [:]
   for (key, value) in config.dailyOverrides {
     overrides[key] = ["segments": value.segments.map(segmentToObject)]
   }
 
-  let presentation: [String: Any] = [
+  var presentation: [String: Any] = [
     "view": config.presentation.view.rawValue,
     "scope": config.presentation.scope.rawValue,
     "edge": config.presentation.edge.rawValue,
@@ -475,15 +542,15 @@ public func serializeConfig(_ config: AppConfig) -> String {
     "visible": config.presentation.visible,
     "autoHideAtEdge": config.presentation.autoHideAtEdge,
     "flushWithEdge": config.presentation.flushWithEdge,
-    "screenEdgeThickness": config.presentation.screenEdgeThickness,
-    "screenEdgeColors": config.presentation.screenEdgeColors.rawValue,
-    "barLengthDip": config.presentation.barLengthDip,
+    "hideInFullscreen": config.presentation.hideInFullscreen,
     "timelineSnapMinutes": config.presentation.timelineSnapMinutes,
-    "barBackground": config.presentation.barBackground,
     "monitorId": config.presentation.monitorId,
     "offsetX": config.presentation.offsetX,
     "offsetY": config.presentation.offsetY,
   ]
+
+  if let coverTaskbar = config.presentation.coverTaskbar { presentation["coverTaskbar"] = coverTaskbar }
+  presentation.merge(widgetStyleObject(config.presentation.style)) { _, styleValue in styleValue }
 
   let notifications: [String: Any] = [
     "enabled": config.notifications.enabled,
@@ -500,6 +567,9 @@ public func serializeConfig(_ config: AppConfig) -> String {
     "templates": config.templates.map(scheduleToObject),
     "dailyOverrides": overrides,
     "presentation": presentation,
+    "widgetOutfits": config.widgetOutfits.map {
+      ["name": $0.name, "view": $0.view.rawValue, "style": widgetStyleObject($0.style)]
+    },
     "notifications": notifications,
     "launchAtLogin": config.launchAtLogin,
   ]

@@ -683,6 +683,61 @@ private func testScreenEdgeTimeline(highSchool: Schedule) {
   )
 }
 
+func testWidgetAppearance(_ schedule: Schedule) {
+  var config = AppConfig()
+  config.templates = [schedule]
+  config.selectedTemplateId = schedule.id
+  config.presentation.view = .screenEdge
+  config.presentation.monitorId = "test-screen"
+  config.presentation.scope = .currentBlock
+  config.presentation.hideInFullscreen = true
+  config.presentation.coverTaskbar = false
+  config.presentation.style.ringStyle = .instrument
+  config.presentation.style.barStyle = .fineLine
+  config.presentation.style.barLengthDip = 740
+  config.presentation.style.barThicknessDip = 40
+  config.presentation.style.barCornerDip = 10
+  config.presentation.style.barGapDip = 7
+  config.presentation.style.ringDiameterDip = 186
+  config.presentation.style.ringStrokeDip = 12
+  config.presentation.style.ringReadout = .endTime
+  config.presentation.style.screenEdgeStyle = .doubleRail
+  config.presentation.style.screenEdgeInsetDip = 8
+  config.presentation.style.screenEdgeGradient = false
+  config.presentation.style.screenEdgeHighlight = false
+  config.presentation.style.colors[.longRestColor] = "34a678"
+  let outfit = WidgetOutfit(name: "个人套装", view: .ring, style: config.presentation.style)
+  config.widgetOutfits = [outfit]
+  check(parseConfig(serializeConfig(config)) == config, "组件尺寸、皮肤和个人套装完整往返")
+  check(config.presentation.style.colors[.longRestColor] == "34A678", "组件颜色规范为大写 RGB")
+  let applied = outfit.applying(to: config.presentation)
+  check(applied.view == .ring && applied.monitorId == "test-screen" && applied.scope == .currentBlock
+          && applied.hideInFullscreen && applied.coverTaskbar == false,
+        "应用套装保留显示器、显示范围与窗口行为")
+  var reset = applied.style
+  reset.resetShape(.ring)
+  check(reset.ringStyle == .classic && reset.ringDiameterDip == 156 && reset.barLengthDip == 740
+        && reset.colors == applied.style.colors, "恢复一种形态的尺寸不清除其他样式和颜色")
+  check(WidgetOutfit.cleanedName("  摆件  ") == "摆件" && WidgetOutfit.cleanedName("换\n行") == nil
+        && WidgetOutfit.cleanedName(String(repeating: "色", count: 37)) == nil,
+        "个人套装名称为空、换行或超长时拒绝保存")
+
+  let original = try! JSONSerialization.jsonObject(with: Data(serializeConfig(config).utf8)) as! [String: Any]
+  var legacy = original
+  legacy["presentation"] = [
+    "view": "screen_edge", "barLengthDip": 720, "barBackground": "345678",
+    "screenEdgeThickness": 15, "screenEdgeColors": "current_state",
+  ]
+  legacy.removeValue(forKey: "widgetOutfits")
+  let data = try! JSONSerialization.data(withJSONObject: legacy)
+  let upgraded = parseConfig(String(decoding: data, as: UTF8.self))
+  check(upgraded?.presentation.barLengthDip == 720 && upgraded?.presentation.barBackground == "345678"
+          && upgraded?.presentation.screenEdgeThickness == 15 && upgraded?.presentation.screenEdgeColors == .currentState,
+        "升级保留旧版组件长度、背景色和边框设置")
+  check(upgraded?.presentation.usesFullDisplay == true && upgraded?.widgetOutfits.isEmpty == true,
+        "旧版边框仍默认贴全部屏幕，个人套装默认空")
+}
+
 let args = CommandLine.arguments
 let root = args.count > 1 ? args[1] : ".."
 print("ClassTime macOS 引擎测试，数据目录：\(root)")
@@ -697,6 +752,7 @@ if !highSchool.segments.isEmpty {
   testEditOperations(highSchool: highSchool)
   testWidgetState(highSchool: highSchool)
   testScreenEdgeTimeline(highSchool: highSchool)
+  testWidgetAppearance(highSchool)
 }
 testConfigRoundtrip(highSchool: highSchool, university: university)
 testTemplateCreation(highSchool: highSchool, university: university)
