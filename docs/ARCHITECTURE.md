@@ -11,8 +11,9 @@ GitHub 单仓库（共享 JSON Schema、预设、测试向量）
 │       ├── TimeEngine + BoundaryMonitor (Swift)
 │       ├── OverlayController (NSPanel + SwiftUI)
 │       ├── MenuBarController (NSStatusItem / NSPopover / NSMenu)
-│       ├── SettingsWindowController (SwiftUI NavigationSplitView)
+│       ├── SettingsWindowController (SwiftUI NavigationSplitView，九页侧栏)
 │       ├── NotificationService (UserNotifications)
+│       ├── VisualAlertController (AppKit NSPanel + Core Animation)
 │       └── Services (Codable / Foundation)
 └── windows/ [C++17 + C++/WinRT + WinUI 3 + Win32]
     └── ClassTimeApp.exe            # 工程标识沿用 ClassTime
@@ -28,13 +29,14 @@ GitHub 单仓库（共享 JSON Schema、预设、测试向量）
 
 | 能力 | 首选框架/API | 备注 |
 |---|---|---|
-| 用户可见设置 | SwiftUI `NavigationSplitView` | 作息、显示、通知和常规 |
+| 用户可见设置 | SwiftUI `NavigationSplitView` | 九页侧栏，三个作息页共用范围，两个显示页共用预览 |
 | 菜单栏 | `NSStatusItem`、`NSPopover`、`NSMenu` | 实时状态、快捷控制与退出 |
 | 无抢焦点的浮动条 | AppKit `NSPanel` / `NSWindow` + SwiftUI hosting | 测试不激活、浮动级别、鼠标 hover |
 | 多显示器和 Spaces | `NSScreen`、`NSWindow.CollectionBehavior` | `canJoinAllSpaces` 等仅在适用时使用；不保证所有全屏 |
 | 即时系统通知 | `UNUserNotificationCenter.add`，`UNNotificationRequest(trigger: nil)` | 先请求通知权限，遵守用户设置 |
+| 可选视觉效果 | AppKit `NSPanel`、SwiftUI 与 Core Animation | 边缘柔光点击穿透，时钟窗口保持原焦点，适配系统减少动态效果 |
 | 时间与配置 | `Foundation`、`Codable`、本地 JSON | 配置和近期事件键分别保存 |
-| 睡眠/唤醒与时钟变化 | NSWorkspace 与系统事件 | 收到事件后按当前时钟重算 |
+| 睡眠/唤醒与时钟变化 | NSWorkspace 与系统事件 | 睡眠时中止等待，到午夜或唤醒后重新定位 |
 
 ## 3. Windows 实现映射
 
