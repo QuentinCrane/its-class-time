@@ -64,6 +64,7 @@ final class OverlayController {
   private var screenEdgePanel: NonActivatingPanel?
   private var screenEdgeHosting: NSHostingView<ScreenEdgePerimeterView>?
   private var lastMainCornerRadius: CGFloat = -1
+  private var lastMainLayoutBounds: NSRect?
 
   var onDisplayTick: (() -> Void)?
 
@@ -224,6 +225,7 @@ final class OverlayController {
     displayedView = nil
     displayedEdge = nil
     displayedCollapsed = nil
+    lastMainLayoutBounds = nil
     cancelCollapseTimer()
     resetPointerInteraction()
     hideDetail()
@@ -304,7 +306,7 @@ final class OverlayController {
       edgeCollapsed = true
     }
 
-    let targetFrame = computeLayoutRect(presentation: pres, collapsed: edgeCollapsed)
+    let targetFrame = prepareMainPanelFrame(presentation: pres, collapsed: edgeCollapsed)
     let viewChanged = (prevView != nil && prevView != pres.view)
     let orientationChanged = (prevEdge != nil && prevEdge!.isSide != pres.edge.isSide)
     let collapseChanged = (prevCollapsed != nil && prevCollapsed != edgeCollapsed)
@@ -366,7 +368,7 @@ final class OverlayController {
                (self.displayedCollapsed == false && panel.frame.contains(NSEvent.mouseLocation)) {
             self.edgeCollapsed = false
           }
-          let latestFrame = self.computeLayoutRect(presentation: latestPres, collapsed: self.edgeCollapsed)
+          let latestFrame = self.prepareMainPanelFrame(presentation: latestPres, collapsed: self.edgeCollapsed)
           self.commitMainPanelGeometry(
             panel: panel,
             targetFrame: latestFrame,
@@ -495,15 +497,16 @@ final class OverlayController {
       return
     }
 
-    // 复用可见浮窗的刷新节奏：显示器拔插或主屏变化后，若浮窗不在目标工作区内则自动复位。
+    // 复用可见浮窗的刷新节奏，工作区改变时重新按所选边缘布局。
     if !isDragging && !pointerDown,
        let panel = mainPanel,
        let targetScreen = DisplayCatalog.findScreen(id: pres.monitorId) {
       let currentScreenId = panel.screen.map { DisplayCatalog.screenIdentifier($0) }
       let targetScreenId = DisplayCatalog.screenIdentifier(targetScreen)
-      if currentScreenId != targetScreenId || !panel.frame.intersects(DisplayCatalog.widgetFrame(targetScreen, presentation: pres)) {
+      let bounds = DisplayCatalog.widgetFrame(targetScreen, presentation: pres)
+      if currentScreenId != targetScreenId || lastMainLayoutBounds != bounds || !panel.frame.intersects(bounds) {
         hideDetail()
-        let rect = computeLayoutRect(presentation: pres, collapsed: edgeCollapsed)
+        let rect = prepareMainPanelFrame(presentation: pres, collapsed: edgeCollapsed)
         commitMainPanelGeometry(panel: panel, targetFrame: rect, presentation: pres, collapsed: edgeCollapsed)
       } else {
         updateMainGlassSurface(targetFrame: panel.frame, presentation: pres, collapsed: edgeCollapsed)
@@ -589,7 +592,7 @@ final class OverlayController {
   }
 
   private func handleScreenParametersChanged() {
-    guard isVisible else { return }
+    guard isVisible, !pointerDown, !isDragging, !isTransitioning else { return }
     applyPresentation(animate: false)
   }
 
@@ -995,14 +998,16 @@ final class OverlayController {
 
   // MARK: - 布局与多显示器坐标
 
-  private func computeLayoutRect(
+  private func prepareMainPanelFrame(
     presentation: PresentationSettings,
     collapsed: Bool
   ) -> NSRect {
-    guard let screen = DisplayCatalog.findScreen(id: presentation.monitorId) else {
+    let bounds = DisplayCatalog.findScreen(id: presentation.monitorId)
+      .map { DisplayCatalog.widgetFrame($0, presentation: presentation) }
+    lastMainLayoutBounds = bounds
+    guard let work = bounds else {
       return NSRect(x: 0, y: 0, width: Self.barWidth, height: Self.barHeight)
     }
-    let work = DisplayCatalog.widgetFrame(screen, presentation: presentation)
     let isRing = (presentation.view == .ring)
     let isSide = presentation.edge.isSide
     let barLength = CGFloat(presentation.effectiveBarLength)
