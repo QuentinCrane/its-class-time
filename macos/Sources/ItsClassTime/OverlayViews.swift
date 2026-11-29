@@ -54,7 +54,10 @@ enum WidgetPalette {
     }
   }
 
-  static func kindNSColor(_ kind: SegmentKind) -> NSColor {
+  static func kindNSColor(_ kind: SegmentKind, colors: WidgetColors) -> NSColor {
+    if let color = nsColor(fromHex: kindHex(kind, colors: colors)) {
+      return color
+    }
     switch kind {
     case .focus:
       return NSColor.controlAccentColor
@@ -699,6 +702,7 @@ struct HoverDetailCardData {
   var nextText: String
   var muted: Bool
   var kind: SegmentKind
+  var colors: WidgetColors
 }
 
 @MainActor
@@ -708,10 +712,11 @@ final class HoverDetailModel: ObservableObject {
 
 struct HoverDetailCardView: View {
   @ObservedObject var model: HoverDetailModel
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     if let data = model.data {
-      let accent = WidgetPalette.kindColor(data.kind)
+      let accent = WidgetPalette.configuredColor(data.kind, colors: data.colors, highContrast: contrast == .increased)
       let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
       VStack(alignment: .leading, spacing: 7) {

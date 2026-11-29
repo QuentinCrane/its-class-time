@@ -465,6 +465,9 @@ final class OverlayController {
   }
 
   private func finishPresentationUpdate() {
+    if hoveredSegmentId != nil {
+      refreshDetailData()
+    }
     queueEdgeCollapse()
     onDisplayTick?()
   }
@@ -533,14 +536,19 @@ final class OverlayController {
       panel.invalidateShadow()
     }
     if let data = detailModel.data {
-      detailGlassHost?.updateAppearance(
-        cornerRadius: 18.0,
-        tintColor: isClear ? nil : WidgetPalette.kindNSColor(data.kind).withAlphaComponent(0.06),
-        interactive: false,
-        clearStyle: isClear
-      )
+      updateDetailGlassSurface(data, clearStyle: isClear)
       detailPanel?.invalidateShadow()
     }
+  }
+
+  private func updateDetailGlassSurface(_ data: HoverDetailCardData, clearStyle: Bool) {
+    let tintColor = clearStyle ? nil : WidgetPalette.kindNSColor(data.kind, colors: data.colors).withAlphaComponent(0.06)
+    detailGlassHost?.updateAppearance(
+      cornerRadius: 18.0,
+      tintColor: tintColor,
+      interactive: false,
+      clearStyle: clearStyle
+    )
   }
 
   private func updateMainGlassSurface(
@@ -564,8 +572,7 @@ final class OverlayController {
     let colors = presentation.style.colors
     let background = colors[presentation.view == .ring ? .ringBackground : .barBackground]
     let tint: NSColor? = if !isClear && background.isEmpty, let current = Services.shared.snapshot.current {
-      (WidgetPalette.nsColor(fromHex: WidgetPalette.kindHex(current.kind, colors: colors))
-        ?? WidgetPalette.kindNSColor(current.kind)).withAlphaComponent(0.06)
+      WidgetPalette.kindNSColor(current.kind, colors: colors).withAlphaComponent(0.06)
     } else {
       nil
     }
@@ -739,7 +746,7 @@ final class OverlayController {
       nextLine = "这是今天最后一段"
     }
 
-    detailModel.data = HoverDetailCardData(
+    let data = HoverDetailCardData(
       title: title,
       rangeText: rangeLine,
       percentText: Formatters.percent(progress),
@@ -747,15 +754,11 @@ final class OverlayController {
       timingText: timingLine,
       nextText: nextLine,
       muted: stateModel.muted,
-      kind: selected.kind
+      kind: selected.kind,
+      colors: stateModel.style.colors
     )
-    let isClear = (Services.shared.config.presentation.glassStyle == .clear)
-    detailGlassHost?.updateAppearance(
-      cornerRadius: 18.0,
-      tintColor: isClear ? nil : WidgetPalette.kindNSColor(selected.kind).withAlphaComponent(0.06),
-      interactive: false,
-      clearStyle: isClear
-    )
+    detailModel.data = data
+    updateDetailGlassSurface(data, clearStyle: Services.shared.config.presentation.glassStyle == .clear)
   }
 
   private func positionAndShowDetail(anchorRect: CGRect) {

@@ -205,7 +205,7 @@ extension WidgetPalette {
   @MainActor
   static func kindRGBA(_ kind: SegmentKind, colors: WidgetColors) -> RGBAColor {
     var resolved = NSColor(srgbRed: 0.31, green: 0.42, blue: 0.93, alpha: 1.0)
-    let source = nsColor(fromHex: kindHex(kind, colors: colors)) ?? kindNSColor(kind)
+    let source = kindNSColor(kind, colors: colors)
     if let app = NSApp {
       app.effectiveAppearance.performAsCurrentDrawingAppearance {
         if let c = source.usingColorSpace(.sRGB) {
