@@ -115,6 +115,10 @@ struct VisualAlertOptions: View {
     SettingsCard {
       VStack(alignment: .leading, spacing: 10) {
         Text("提醒配色").font(.headline)
+        if settings.dropClockAlert {
+          Text("默认数字、指针和说明文字会随皮肤、盘面和机身颜色调整。")
+            .font(.caption).foregroundStyle(.secondary)
+        }
         ForEach(VisualAlertSettings.ColorField.allCases, id: \.self) { field in
           if field == .flash ? settings.screenEdgeFlash : settings.dropClockAlert {
             HStack {
@@ -168,7 +172,7 @@ private extension VisualAlertSettings.ColorField {
     switch self {
     case .body: return palette.body
     case .face: return palette.face
-    case .ink: return palette.ink
+    case .ink: return palette.faceInk
     case .accent: return palette.accent
     case .flash: return stageColor
     }

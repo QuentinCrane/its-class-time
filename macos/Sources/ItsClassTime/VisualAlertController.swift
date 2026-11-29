@@ -299,10 +299,10 @@ struct VisualClockCard: View {
           if !additionalRange.isEmpty {
             Text(additionalRange)
               .font(.system(size: 11, design: .monospaced))
-              .foregroundStyle(palette.ink.opacity(0.8))
+              .foregroundStyle(palette.bodyInk.opacity(0.8))
           }
         }
-        .foregroundStyle(palette.ink)
+        .foregroundStyle(palette.bodyInk)
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
         .frame(height: Self.detailsHeight)
@@ -419,7 +419,7 @@ struct VisualClockFace: View {
       Text(time.descriptionText)
         .font(.system(size: unit * 0.4, weight: .semibold, design: .monospaced))
         .lineLimit(1).minimumScaleFactor(0.5)
-        .foregroundStyle(palette.ink)
+        .foregroundStyle(palette.faceInk)
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.face, in: RoundedRectangle(cornerRadius: 7))
@@ -477,7 +477,7 @@ private struct FlipTile: View {
       .font(.system(size: unit * 0.43, weight: .bold, design: .monospaced))
       .lineLimit(1)
       .minimumScaleFactor(0.55)
-      .foregroundStyle(palette.ink)
+      .foregroundStyle(palette.faceInk)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
@@ -506,7 +506,7 @@ private struct DialFace: View {
         Circle().fill(palette.face)
         Circle().strokeBorder(palette.accent.opacity(0.65), lineWidth: 1)
         ForEach(0..<60, id: \.self) { tick in
-          Capsule().fill(palette.ink.opacity(tick.isMultiple(of: 5) ? 0.88 : 0.35))
+          Capsule().fill(palette.faceInk.opacity(tick.isMultiple(of: 5) ? 0.88 : 0.35))
             .frame(width: tick.isMultiple(of: 5) ? 1.5 : 0.8, height: radius * 0.08)
             .offset(y: -radius * 0.89)
             .rotationEffect(.degrees(Double(tick) * 6))
@@ -515,15 +515,15 @@ private struct DialFace: View {
           let angle = Double(hour) * .pi / 6
           Text(roman ? romanNumbers[hour] : String(hour == 0 ? 12 : hour))
             .font(.system(size: radius * 0.17, weight: .semibold, design: roman ? .serif : .rounded))
-            .foregroundStyle(palette.ink)
+            .foregroundStyle(palette.faceInk)
             .offset(x: sin(angle) * radius * 0.68, y: -cos(angle) * radius * 0.68)
         }
         Text(time.descriptionText)
           .font(.system(size: radius * 0.14, weight: .medium, design: .monospaced))
-          .foregroundStyle(palette.ink)
+          .foregroundStyle(palette.faceInk)
           .offset(y: radius * 0.32)
-        hand(length: radius * 0.53, width: radius * 0.065, angle: hourAngle, color: palette.ink)
-        hand(length: radius * 0.76, width: radius * 0.043, angle: minuteAngle, color: palette.ink)
+        hand(length: radius * 0.53, width: radius * 0.065, angle: hourAngle, color: palette.faceInk)
+        hand(length: radius * 0.76, width: radius * 0.043, angle: minuteAngle, color: palette.faceInk)
         hand(length: radius * 0.80, width: radius * 0.02, angle: sweepDegrees, color: palette.accent)
         Circle().fill(palette.accent).frame(width: radius * 0.10)
       }
@@ -540,31 +540,52 @@ private struct DialFace: View {
 struct ClockPalette {
   let body: Color
   let face: Color
-  let ink: Color
+  let faceInk: Color
+  let bodyInk: Color
   let accent: Color
 
   init(settings: VisualAlertSettings, stageColor: Color, highContrast: Bool = false) {
     if highContrast {
       body = Color(nsColor: .windowBackgroundColor)
       face = Color(nsColor: .textBackgroundColor)
-      ink = .primary
+      faceInk = .primary
+      bodyInk = .primary
       accent = .primary
       return
     }
 
-    let colors: (String, String, String, String?) = switch settings.skin {
-    case .graphite: ("252B36", "171B23", "F3F7FF", nil)
-    case .ivory: ("EEE7DB", "FFF9EC", "372F2C", "8B5E45")
-    case .vintageGold: ("58401C", "2D2117", "FFE2A1", "CD974A")
-    case .cyberNeon: ("221933", "160D28", "EEEAFF", "F768D7")
-    case .retroMatrix: ("203126", "13221A", "B2F89B", "62D272")
-    case .oceanBlue: ("153B52", "0C2837", "C7F4FF", "4FBDDD")
+    let defaults: (body: String, face: String, faceInk: String, bodyInk: String) = switch settings.skin {
+    case .graphite: ("161A23", "242A36", "F4F8FF", "F8FAFF")
+    case .ivory: ("EDE9E0", "FCFBF8", "202530", "1E2430")
+    case .vintageGold: ("231B14", "F3E7CC", "2B2016", "F5E8CE")
+    case .cyberNeon: ("0E1122", "161B38", "7CF7FF", "E6F9FF")
+    case .retroMatrix: ("121B16", "0B1510", "5DF59B", "D4FFE4")
+    case .oceanBlue: ("10223A", "19375F", "F0F6FF", "F0F6FF")
     }
-    body = WidgetPalette.color(fromHex: settings[.body].isEmpty ? colors.0 : settings[.body]) ?? .black
-    face = WidgetPalette.color(fromHex: settings[.face].isEmpty ? colors.1 : settings[.face]) ?? .black
-    ink = WidgetPalette.color(fromHex: settings[.ink].isEmpty ? colors.2 : settings[.ink]) ?? .white
-    accent = WidgetPalette.color(fromHex: settings[.accent].isEmpty ? (colors.3 ?? "") : settings[.accent])
-      ?? stageColor
+    let bodyOverride = settings[.body]
+    let faceOverride = settings[.face]
+    body = WidgetPalette.color(fromHex: bodyOverride.isEmpty ? defaults.body : bodyOverride) ?? .black
+    face = WidgetPalette.color(fromHex: faceOverride.isEmpty ? defaults.face : faceOverride) ?? .black
+
+    let customInk = WidgetPalette.color(fromHex: settings[.ink])
+    let faceInkHex = if faceOverride.isEmpty {
+      defaults.faceInk
+    } else {
+      Self.isLight(faceOverride) ? "161B26" : "F4F8FF"
+    }
+    let bodyInkHex = if bodyOverride.isEmpty {
+      defaults.bodyInk
+    } else {
+      Self.isLight(bodyOverride) ? "141924" : "F8FAFF"
+    }
+    faceInk = customInk ?? WidgetPalette.color(fromHex: faceInkHex) ?? .white
+    bodyInk = customInk ?? WidgetPalette.color(fromHex: bodyInkHex) ?? .white
+    accent = WidgetPalette.color(fromHex: settings[.accent]) ?? stageColor
+  }
+
+  private static func isLight(_ hex: String) -> Bool {
+    guard let rgb = WidgetPalette.parseHexRGB(hex) else { return false }
+    return 299 * rgb.r + 587 * rgb.g + 114 * rgb.b >= 145_000
   }
 }
 
