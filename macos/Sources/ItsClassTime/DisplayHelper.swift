@@ -63,11 +63,16 @@ enum DisplayCatalog {
     return false
   }
 
-  static func screenContaining(point: NSPoint) -> NSScreen? {
-    if let hit = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
-      return hit
+  static func nearestScreen(to bounds: NSRect) -> NSScreen? {
+    func distanceSquared(to screen: NSScreen) -> CGFloat {
+      let frame = screen.frame
+      let dx = max(0, frame.minX - bounds.maxX, bounds.minX - frame.maxX)
+      let dy = max(0, frame.minY - bounds.maxY, bounds.minY - frame.maxY)
+      return dx * dx + dy * dy
     }
-    return primaryScreen
+    return NSScreen.screens.min {
+      distanceSquared(to: $0) < distanceSquared(to: $1)
+    }
   }
 
   static func enumerateDisplays() -> [DisplayChoice] {

@@ -826,16 +826,16 @@ final class OverlayController {
     }
     guard let panel = mainPanel else { return }
 
-    let cursor = NSEvent.mouseLocation
-    let nowTs = ProcessInfo.processInfo.systemUptime
+    let cursor = screenLocation(of: event)
+    let interval = event.timestamp - lastPressTimestamp
     let withinSequence =
       (lastPressTimestamp > 0) &&
-      (nowTs - lastPressTimestamp <= NSEvent.doubleClickInterval) &&
+      (0...NSEvent.doubleClickInterval).contains(interval) &&
       (abs(cursor.x - lastPressLocation.x) <= 6) &&
       (abs(cursor.y - lastPressLocation.y) <= 6)
 
     pressCount = withinSequence ? min(pressCount + 1, 3) : 1
-    lastPressTimestamp = nowTs
+    lastPressTimestamp = event.timestamp
     lastPressLocation = cursor
 
     if pressCount >= 3 {
@@ -855,7 +855,15 @@ final class OverlayController {
 
   private func handleMouseDragged(_ event: NSEvent) {
     guard pointerDown, let panel = mainPanel else { return }
-    let cursor = NSEvent.mouseLocation
+    moveDraggedPanel(panel, to: screenLocation(of: event))
+  }
+
+  private func screenLocation(of event: NSEvent) -> NSPoint {
+    let location = event.locationInWindow
+    return event.window?.convertPoint(toScreen: location) ?? location
+  }
+
+  private func moveDraggedPanel(_ panel: NSPanel, to cursor: NSPoint) {
     let dx = cursor.x - dragMouseStart.x
     let dy = cursor.y - dragMouseStart.y
     if !isDragging && max(abs(dx), abs(dy)) < 4 {
@@ -871,37 +879,44 @@ final class OverlayController {
   private func handleMouseUp(_ event: NSEvent) {
     guard pointerDown else { return }
     pointerDown = false
-    let moved = isDragging
-    isDragging = false
 
-    guard moved, let panel = mainPanel else {
+    guard isDragging, let panel = mainPanel else {
+      isDragging = false
       queueEdgeCollapse()
       return
     }
 
+    let cursor = screenLocation(of: event)
+    moveDraggedPanel(panel, to: cursor)
+    isDragging = false
+
     let bounds = panel.frame
-    guard let screen = DisplayCatalog.screenContaining(point: NSPoint(x: bounds.midX, y: bounds.midY)) else {
+    guard let screen = panel.screen ?? DisplayCatalog.nearestScreen(to: bounds) else {
       queueEdgeCollapse()
       return
     }
     let saved = Services.shared.config.presentation
     let work = DisplayCatalog.widgetFrame(screen, presentation: saved)
 
-    // 计算距离可用工作区四条边的最近距离（AppKit：minY=底边，maxY=顶边）
-    var targetEdge: PresentationSettings.Edge = .bottom
-    var nearest = abs(bounds.minY - work.minY)
+    // 窗口越过边缘时距离按零计算。碰到两条边时，按松手位置选择。
+    func edgeScore(_ windowDistance: CGFloat, _ pointerDistance: CGFloat) -> (CGFloat, CGFloat) {
+      (max(0, windowDistance), max(0, pointerDistance))
+    }
 
-    let distTop = abs(work.maxY - bounds.maxY)
+    var targetEdge: PresentationSettings.Edge = .bottom
+    var nearest = edgeScore(bounds.minY - work.minY, cursor.y - work.minY)
+
+    let distTop = edgeScore(work.maxY - bounds.maxY, work.maxY - cursor.y)
     if distTop < nearest {
       nearest = distTop
       targetEdge = .top
     }
-    let distLeft = abs(bounds.minX - work.minX)
+    let distLeft = edgeScore(bounds.minX - work.minX, cursor.x - work.minX)
     if distLeft < nearest {
       nearest = distLeft
       targetEdge = .left
     }
-    let distRight = abs(work.maxX - bounds.maxX)
+    let distRight = edgeScore(work.maxX - bounds.maxX, work.maxX - cursor.x)
     if distRight < nearest {
       targetEdge = .right
     }
@@ -918,7 +933,9 @@ final class OverlayController {
       pres.offsetX = Int((bounds.midX - work.midX).rounded())
     }
 
-    Services.shared.updatePresentation(pres)
+    if !Services.shared.updatePresentation(pres) {
+      applyPresentation(animate: false)
+    }
     queueEdgeCollapse()
   }
 
