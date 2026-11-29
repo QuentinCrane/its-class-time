@@ -194,6 +194,10 @@ struct WidgetAppearanceOptions: View {
         Divider()
         Text("自定义颜色").font(.headline)
         ForEach(WidgetColors.Field.allCases, id: \.self) { field in
+          let hex = Binding(
+            get: { viewModel.effectivePreviewPresentation.style.colors[field] },
+            set: { value in viewModel.editWidgetStyle(debounce: true) { $0.colors[field] = value } }
+          )
           HStack {
             ColorPicker(field.title, selection: Binding(
               get: {
@@ -203,14 +207,14 @@ struct WidgetAppearanceOptions: View {
                 return WidgetPalette.color(fromHex: value) ?? field.defaultColor
               },
               set: { color in
-                let hex = WidgetPalette.hexString(from: color)
-                guard !hex.isEmpty else { return }
-                viewModel.editWidgetStyle(debounce: true) { $0.colors[field] = hex }
+                let value = WidgetPalette.hexString(from: color)
+                guard !value.isEmpty else { return }
+                hex.wrappedValue = value
               }
             ), supportsOpacity: false)
             Spacer()
-            Text(colors[field].isEmpty ? "系统" : "#\(colors[field])")
-              .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            WidgetHexColorInput(title: field.title, value: hex)
+              .frame(width: 96)
             Button("恢复默认") { viewModel.editWidgetStyle { $0.colors[field] = "" } }
               .disabled(colors[field].isEmpty)
               .accessibilityLabel("恢复\(field.title)默认颜色")
