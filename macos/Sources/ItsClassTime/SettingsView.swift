@@ -1782,7 +1782,11 @@ private struct DisplaySettingsPage: View {
 
   var body: some View {
     let saved = services.config.presentation
-    let preview = viewModel.effectivePreviewPresentation
+    var preview = viewModel.effectivePreviewPresentation
+    if viewModel.previewExample {
+      preview.visible = true
+      preview.autoHideAtEdge = false
+    }
     let clearGlass = saved.glassStyle == .clear
     let now = viewModel.previewExample ? WidgetExample.now : viewModel.previewNow
     let segments = viewModel.previewExample ? WidgetExample.segments : services.plan(for: now).segments

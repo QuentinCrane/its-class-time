@@ -738,6 +738,35 @@ func testWidgetAppearance(_ schedule: Schedule) {
         "旧版边框仍默认贴全部屏幕，个人套装默认空")
 }
 
+func testVisualAlertSettings(_ schedule: Schedule) {
+  var config = AppConfig()
+  config.templates = [schedule]
+  config.selectedTemplateId = schedule.id
+  check(!config.notifications.visuals.hasEnabledEffect, "视觉提醒默认关闭")
+  var visuals = VisualAlertSettings()
+  visuals.screenEdgeFlash = true
+  visuals.dropClockAlert = true
+  visuals.style = .roman
+  visuals.position = .topLeft
+  visuals.skin = .oceanBlue
+  visuals.scalePercent = 75
+  visuals.holdSeconds = 8
+  visuals[.ink] = "a1b2c3"
+  visuals[.flash] = "CC8811"
+  visuals[.face] = "#345678"
+  config.notifications.visuals = visuals
+  check(visuals[.ink] == "A1B2C3" && visuals[.face].isEmpty, "视觉提醒颜色拒绝无效值")
+  check(parseConfig(serializeConfig(config)) == config, "表盘、大小、停留时长与配色完整往返")
+  var object = try! JSONSerialization.jsonObject(with: Data(serializeConfig(config).utf8)) as! [String: Any]
+  var notifications = object["notifications"] as! [String: Any]
+  notifications["dropClockScalePercent"] = 125.5
+  notifications["dropClockHoldSeconds"] = true
+  object["notifications"] = notifications
+  let invalid = try! JSONSerialization.data(withJSONObject: object)
+  let allowed = parseConfig(String(decoding: invalid, as: UTF8.self))?.notifications.visuals
+  check(allowed?.scalePercent == 100 && allowed?.holdSeconds == 4, "无效时钟大小与时长回退默认选项")
+}
+
 let args = CommandLine.arguments
 let root = args.count > 1 ? args[1] : ".."
 print("ClassTime macOS 引擎测试，数据目录：\(root)")
@@ -753,6 +782,7 @@ if !highSchool.segments.isEmpty {
   testWidgetState(highSchool: highSchool)
   testScreenEdgeTimeline(highSchool: highSchool)
   testWidgetAppearance(highSchool)
+  testVisualAlertSettings(highSchool)
 }
 testConfigRoundtrip(highSchool: highSchool, university: university)
 testTemplateCreation(highSchool: highSchool, university: university)

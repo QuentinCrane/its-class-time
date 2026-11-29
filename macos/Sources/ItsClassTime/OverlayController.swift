@@ -459,6 +459,7 @@ final class OverlayController {
   func applyState() {
     let pres = Services.shared.config.presentation
     guard isVisible && pres.visible else { return }
+    Services.shared.tickSnapshotOnly()
     if shouldSuppress(pres) {
       onDisplayTick?()
       return
@@ -467,7 +468,6 @@ final class OverlayController {
       applyPresentation(animate: false)
       return
     }
-    Services.shared.tickSnapshotOnly()
     onDisplayTick?()
 
     // 形态切换动画期间不抢先重载视图或用旧 frame 覆盖目标圆角，等待切换落位后再同步。

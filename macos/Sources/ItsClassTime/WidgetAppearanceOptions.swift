@@ -46,7 +46,7 @@ struct WidgetAppearanceOptions: View {
         Spacer()
         Text("\(value) pt").monospacedDigit().foregroundStyle(.secondary)
       }
-      Slider(value: binding, in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+      Slider(value: binding, in: Double(range.lowerBound)...Double(range.upperBound))
         .accessibilityLabel(title)
         .accessibilityValue("\(value) 点")
     }
@@ -327,15 +327,15 @@ private enum WidgetPresets {
 }
 
 enum WidgetExample {
-  static let now = WallClock(year: 2026, month: 11, day: 23, hour: 10, minute: 23)
+  static let now = WallClock(year: 2026, month: 1, day: 5, hour: 9, minute: 20)
   static let segments: [Segment] = [
     segment("第一节", .focus, 8, 0, 8, 45),
-    segment("课间", .shortBreak, 8, 45, 9, 0),
-    segment("第二节", .focus, 9, 0, 9, 45),
-    segment("长休息", .longBreak, 9, 45, 10, 0),
-    segment("第三节", .focus, 10, 0, 10, 45),
-    segment("午休", .lunch, 11, 0, 12, 30),
-    segment("第四节", .focus, 12, 30, 13, 15),
+    segment("课间", .shortBreak, 8, 45, 8, 55),
+    segment("第二节", .focus, 8, 55, 9, 40),
+    segment("长休息", .longBreak, 9, 40, 10, 5),
+    segment("第三节", .focus, 10, 5, 10, 50),
+    segment("午休", .lunch, 10, 55, 12, 15),
+    segment("第四节", .focus, 12, 15, 13, 0),
   ]
 
   private static func segment(_ label: String, _ kind: SegmentKind,
