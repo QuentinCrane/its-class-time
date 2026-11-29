@@ -262,6 +262,10 @@ final class OverlayStateModel: ObservableObject {
   var onSegmentHover: ((String?, CGRect) -> Void)?
   var onPanelHover: ((Bool) -> Void)?
 
+  var ringDetailSegmentId: String? {
+    (snapshot.current ?? snapshot.next)?.id
+  }
+
   func reload() {
     let cfg = Services.shared.config
     let now = nowClock()
@@ -550,7 +554,7 @@ struct FloatingRingView: View {
     .background {
       if !model.isPreview {
         ActiveAlwaysHoverTracker { inside, rect in
-          model.onSegmentHover?(inside ? readout.detailSegmentId : nil, rect)
+          model.onSegmentHover?(inside ? model.ringDetailSegmentId : nil, rect)
         }
       }
     }
@@ -560,7 +564,6 @@ struct FloatingRingView: View {
     var label: String = ""
     var time: String = ""
     var summary: String = ""
-    var detailSegmentId: String?
   }
 
   private func computeReadout() -> RingReadout {
@@ -583,12 +586,10 @@ struct FloatingRingView: View {
         result.label = "\(title)结束"
         result.time = Formatters.clock(current.end)
       }
-      result.detailSegmentId = current.id
     } else if let next = snap.next {
       let started = plan.contains { $0.start.totalMinutes <= nowMinutes }
       result.label = started ? "空档 · 下一段" : "首段开始"
       result.time = Formatters.clock(next.start)
-      result.detailSegmentId = next.id
     } else {
       result.time = snap.hasSchedule ? "今日已结束" : "今天没有安排"
     }

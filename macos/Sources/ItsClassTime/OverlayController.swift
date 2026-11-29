@@ -80,7 +80,6 @@ final class OverlayController {
   private var isTransitioning: Bool = false
   private var transitionGeneration: Int = 0
   private var hoveredSegmentId: String?
-  private var hoveredAnchorRect: CGRect = .zero
 
   // 拖拽与三击追踪
   private var isDragging = false
@@ -313,6 +312,7 @@ final class OverlayController {
     // 避免 NSPanel 直接做非等比缩放导致中间帧出现圆角矩形并让 NSGlassEffectView 掉帧卡顿，
     // 改为先淡出旧形态，在 alpha == 0 时一次性落位新尺寸与精确圆角并重算阴影，再平滑淡入。
     let needsShapeMorph = viewChanged || orientationChanged || collapseChanged
+    if needsShapeMorph { hideDetail() }
 
     if leavingScreenEdge {
       transitionGeneration &+= 1
@@ -348,7 +348,6 @@ final class OverlayController {
     }
 
     if needsShapeMorph && animate && panel.isVisible && !reduceMotion && !isDragging {
-      hideDetail()
       transitionGeneration &+= 1
       let gen = transitionGeneration
       isTransitioning = true
@@ -681,23 +680,28 @@ final class OverlayController {
     }
     hoveredSegmentId = segmentId
     stateModel.hoveredSegmentId = segmentId
-    hoveredAnchorRect = anchorRect
     refreshDetailData()
+    guard detailModel.data != nil else { return }
     positionAndShowDetail(anchorRect: anchorRect)
   }
 
   private func refreshDetailData() {
-    guard let segId = hoveredSegmentId else {
+    guard let hoveredSegmentId else {
       hideDetail()
       return
     }
-    let sorted = sortedByStart(Services.shared.currentEffectiveSegments)
-    guard let index = sorted.firstIndex(where: { $0.id == segId }) else {
+    let detailSegmentId = stateModel.viewMode == .ring ? stateModel.ringDetailSegmentId : hoveredSegmentId
+    let sorted = sortedByStart(stateModel.effectiveSegments)
+    guard let detailSegmentId, let index = sorted.firstIndex(where: { $0.id == detailSegmentId }) else {
       hideDetail()
       return
+    }
+    if detailSegmentId != hoveredSegmentId {
+      self.hoveredSegmentId = detailSegmentId
+      stateModel.hoveredSegmentId = detailSegmentId
     }
     let selected = sorted[index]
-    let now = nowClock()
+    let now = stateModel.clock
     let duration = max(1, selected.durationMinutes * 60)
     let rawElapsed = (now.minutesSinceMidnight - selected.start.totalMinutes) * 60 + now.second
     let elapsed = max(0, min(duration, rawElapsed))
@@ -742,7 +746,7 @@ final class OverlayController {
       progress: progress,
       timingText: timingLine,
       nextText: nextLine,
-      muted: Services.shared.config.notifications.muted,
+      muted: stateModel.muted,
       kind: selected.kind
     )
     let isClear = (Services.shared.config.presentation.glassStyle == .clear)
