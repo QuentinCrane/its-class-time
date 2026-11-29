@@ -169,7 +169,20 @@ final class SettingsViewModel: ObservableObject {
   }
 
   func refreshDisplays() {
-    displays = DisplayCatalog.enumerateDisplays()
+    let current = DisplayCatalog.enumerateDisplays()
+    if displays != current {
+      displays = current
+    }
+  }
+
+  func selectDisplay(_ id: String) {
+    refreshDisplays()
+    guard id.isEmpty || displays.contains(where: { $0.id == id }) else { return }
+    let services = Services.shared
+    var presentation = services.config.presentation
+    guard presentation.monitorId != id else { return }
+    presentation.monitorId = id
+    services.updatePresentation(presentation)
   }
 
   func sendTestNotification() {
@@ -2182,16 +2195,29 @@ private struct DisplaySettingsPage: View {
   }
 
   private func positionOptions(_ presentation: PresentationSettings) -> some View {
-    SettingsCard {
+    let monitorID = presentation.monitorId
+    let missingDisplayID = !monitorID.isEmpty && !viewModel.displays.contains(where: { $0.id == monitorID })
+      ? monitorID : nil
+    return SettingsCard {
       VStack(alignment: .leading, spacing: 12) {
-        Picker("组件所在显示器", selection: presentationBinding(\.monitorId)) {
-          Text("跟随系统主显示器").tag("")
-          ForEach(viewModel.displays) { Text($0.label).tag($0.id) }
-          if !presentation.monitorId.isEmpty,
-             !viewModel.displays.contains(where: { $0.id == presentation.monitorId }) {
-            Text("上次选择的显示器不可用").tag(presentation.monitorId)
-          }
+        HStack(spacing: 8) {
+          Text("组件所在显示器")
+            .accessibilityHidden(true)
+          Spacer(minLength: 12)
+          DisplayMonitorPicker(
+            displays: viewModel.displays, missingDisplayID: missingDisplayID,
+            selection: Binding(
+              get: { services.config.presentation.monitorId },
+              set: viewModel.selectDisplay
+            )
+          )
+          .fixedSize(horizontal: false, vertical: true)
         }
+        Text(missingDisplayID == nil
+             ? "此设置只调整组件所在位置。"
+             : "该显示器不可用，组件暂时显示在系统主屏。")
+          .font(.callout)
+          .foregroundStyle(.secondary)
         Toggle("使用完整屏幕区域", isOn: Binding(
           get: { services.config.presentation.usesFullDisplay },
           set: { value in
