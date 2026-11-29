@@ -72,6 +72,7 @@ final class OverlayController {
 
   private(set) var isVisible: Bool = false
   private var edgeCollapsed: Bool = false
+  private var appliedAutoHideAtEdge = false
   private var displayedView: PresentationSettings.ViewMode?
   private var displayedEdge: PresentationSettings.Edge?
   private var displayedCollapsed: Bool?
@@ -224,6 +225,7 @@ final class OverlayController {
     displayedEdge = nil
     displayedCollapsed = nil
     cancelCollapseTimer()
+    resetPointerInteraction()
     hideDetail()
     mainPanel?.alphaValue = 1.0
     mainPanel?.orderOut(nil)
@@ -235,6 +237,7 @@ final class OverlayController {
     let pres = Services.shared.config.presentation
     guard isVisible && pres.visible else { hideOverlay(); return }
 
+    cancelCollapseTimer()
     startTimer()
     let behavior = DisplayCatalog.panelBehavior(hideInFullscreen: pres.hideInFullscreen)
     mainPanel?.collectionBehavior = behavior
@@ -247,11 +250,13 @@ final class OverlayController {
     let prevView = displayedView
     let prevEdge = displayedEdge
     let prevCollapsed = displayedCollapsed
+    let autoHideJustEnabled = pres.autoHideAtEdge && !appliedAutoHideAtEdge
+    appliedAutoHideAtEdge = pres.autoHideAtEdge
 
     // —— 切换到屏幕边框 ——
     if pres.view == .screenEdge {
       hideDetail()
-      cancelCollapseTimer()
+      resetPointerInteraction()
       transitionGeneration &+= 1
       let gen = transitionGeneration
       let hadMainVisible = (mainPanel?.isVisible == true)
@@ -289,10 +294,14 @@ final class OverlayController {
     }
 
     // —— 离开屏幕边框或常规条/环模式 ——
-    let leavingScreenEdge = (prevView == .screenEdge) || (screenEdgePanel?.isVisible == true)
-    if !pres.autoHideAtEdge && edgeCollapsed {
+    guard let panel = mainPanel else { return }
+    let returningFromScreenEdge = prevView == .screenEdge
+    // 屏幕边框淡出期间仍可悬停展开已出现的把手。
+    let leavingScreenEdge = returningFromScreenEdge || screenEdgePanel?.isVisible == true
+    if !pres.autoHideAtEdge {
       edgeCollapsed = false
-    } else if pres.autoHideAtEdge && mainPanel?.isVisible != true {
+    } else if returningFromScreenEdge || !panel.isVisible ||
+                (autoHideJustEnabled && !pointerDown && !panel.frame.contains(NSEvent.mouseLocation)) {
       edgeCollapsed = true
     }
 
@@ -304,8 +313,6 @@ final class OverlayController {
     // 避免 NSPanel 直接做非等比缩放导致中间帧出现圆角矩形并让 NSGlassEffectView 掉帧卡顿，
     // 改为先淡出旧形态，在 alpha == 0 时一次性落位新尺寸与精确圆角并重算阴影，再平滑淡入。
     let needsShapeMorph = viewChanged || orientationChanged || collapseChanged
-
-    guard let panel = mainPanel else { return }
 
     if leavingScreenEdge {
       transitionGeneration &+= 1
@@ -326,7 +333,7 @@ final class OverlayController {
             self.screenEdgePanel?.orderOut(nil)
             self.screenEdgePanel?.alphaValue = 1.0
             self.isTransitioning = false
-            self.finishPresentationUpdate(presentation: pres)
+            self.finishPresentationUpdate()
           }
         })
       } else {
@@ -335,7 +342,7 @@ final class OverlayController {
         screenEdgePanel?.alphaValue = 1.0
         panel.alphaValue = 1.0
         panel.orderFrontRegardless()
-        finishPresentationUpdate(presentation: pres)
+        finishPresentationUpdate()
       }
       return
     }
@@ -353,6 +360,15 @@ final class OverlayController {
         Task { @MainActor in
           guard let self, self.transitionGeneration == gen, let panel = self.mainPanel else { return }
           let latestPres = Services.shared.config.presentation
+          guard latestPres.visible, latestPres.view != .screenEdge else {
+            self.applyPresentation(animate: false)
+            return
+          }
+          // 淡出期间跟踪区可能还未报告指针重新进入。
+          if !latestPres.autoHideAtEdge ||
+               (self.displayedCollapsed == false && panel.frame.contains(NSEvent.mouseLocation)) {
+            self.edgeCollapsed = false
+          }
           let latestFrame = self.computeLayoutRect(presentation: latestPres, collapsed: self.edgeCollapsed)
           self.commitMainPanelGeometry(
             panel: panel,
@@ -371,7 +387,7 @@ final class OverlayController {
               Task { @MainActor in
                 guard let self, self.transitionGeneration == gen else { return }
                 self.isTransitioning = false
-                self.finishPresentationUpdate(presentation: latestPres)
+                self.finishPresentationUpdate()
               }
             })
           }
@@ -404,7 +420,7 @@ final class OverlayController {
           self.isTransitioning = false
           self.updateMainGlassSurface(targetFrame: targetFrame, presentation: pres, collapsed: self.edgeCollapsed, syncSize: true)
           panel.invalidateShadow()
-          self.finishPresentationUpdate(presentation: pres)
+          self.finishPresentationUpdate()
         }
       })
       return
@@ -421,7 +437,7 @@ final class OverlayController {
     if wasHidden {
       panel.orderFrontRegardless()
     }
-    finishPresentationUpdate(presentation: pres)
+    finishPresentationUpdate()
   }
 
   private func commitMainPanelGeometry(
@@ -449,10 +465,8 @@ final class OverlayController {
     CATransaction.flush()
   }
 
-  private func finishPresentationUpdate(presentation: PresentationSettings) {
-    if presentation.autoHideAtEdge && !edgeCollapsed {
-      queueEdgeCollapse()
-    }
+  private func finishPresentationUpdate() {
+    queueEdgeCollapse()
     onDisplayTick?()
   }
 
@@ -507,9 +521,6 @@ final class OverlayController {
           DisplayCatalog.hasFullscreenWindow(on: screen) else { return false }
     if !suppressedForFullscreen {
       suppressedForFullscreen = true
-      pointerDown = false
-      isDragging = false
-      pressCount = 0
       orderOutPanels()
     }
     return true
@@ -643,7 +654,13 @@ final class OverlayController {
 
   // MARK: - 悬停详情与贴边自动收起
 
+  private func isMainComponentVisible(_ presentation: PresentationSettings) -> Bool {
+    isVisible && presentation.visible && presentation.view != .screenEdge &&
+      !suppressedForFullscreen && mainPanel?.isVisible == true
+  }
+
   private func handlePanelHover(inside: Bool) {
+    guard isMainComponentVisible(Services.shared.config.presentation) else { return }
     if inside {
       cancelCollapseTimer()
       if edgeCollapsed {
@@ -656,7 +673,8 @@ final class OverlayController {
   }
 
   private func handleSegmentHover(segmentId: String?, anchorRect: CGRect) {
-    guard !isDragging && !pointerDown && !edgeCollapsed && isVisible else { return }
+    guard !isDragging, !pointerDown, !edgeCollapsed,
+          isMainComponentVisible(Services.shared.config.presentation) else { return }
     guard let segmentId, !segmentId.isEmpty else {
       hideDetail()
       return
@@ -788,18 +806,21 @@ final class OverlayController {
     detailPanel?.orderOut(nil)
   }
 
+  private var canCollapseEdge: Bool {
+    let pres = Services.shared.config.presentation
+    return isMainComponentVisible(pres) && pres.autoHideAtEdge && !edgeCollapsed &&
+      !pointerDown && !isDragging && !isTransitioning
+  }
+
   private func queueEdgeCollapse() {
     cancelCollapseTimer()
-    let pres = Services.shared.config.presentation
-    guard isVisible && pres.visible && pres.view != .screenEdge && pres.autoHideAtEdge && !edgeCollapsed && !isDragging else {
-      return
-    }
+    guard canCollapseEdge else { return }
     let item = DispatchWorkItem { [weak self] in
-      guard let self, let panel = self.mainPanel else { return }
-      let mouse = NSEvent.mouseLocation
-      if !panel.frame.contains(mouse) && !self.isDragging {
-        self.setEdgeCollapsed(true, animate: true)
-      }
+      guard let self else { return }
+      self.collapseWorkItem = nil
+      guard self.canCollapseEdge, let panel = self.mainPanel,
+            !panel.frame.contains(NSEvent.mouseLocation) else { return }
+      self.setEdgeCollapsed(true, animate: true)
     }
     collapseWorkItem = item
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.43, execute: item)
@@ -819,13 +840,19 @@ final class OverlayController {
 
   // MARK: - 鼠标拖拽、四边吸附与连续三击归中
 
+  private func resetPointerInteraction() {
+    pointerDown = false
+    isDragging = false
+    pressCount = 0
+    lastPressTimestamp = 0
+  }
+
   private func handleMouseDown(_ event: NSEvent) {
+    guard isMainComponentVisible(Services.shared.config.presentation), let panel = mainPanel else { return }
     if edgeCollapsed {
       setEdgeCollapsed(false, animate: true)
       return
     }
-    guard let panel = mainPanel else { return }
-
     let cursor = screenLocation(of: event)
     let interval = event.timestamp - lastPressTimestamp
     let withinSequence =
@@ -878,6 +905,10 @@ final class OverlayController {
 
   private func handleMouseUp(_ event: NSEvent) {
     guard pointerDown else { return }
+    guard isMainComponentVisible(Services.shared.config.presentation) else {
+      resetPointerInteraction()
+      return
+    }
     pointerDown = false
 
     guard isDragging, let panel = mainPanel else {
