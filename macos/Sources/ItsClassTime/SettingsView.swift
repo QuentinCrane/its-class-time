@@ -119,7 +119,7 @@ final class SettingsViewModel: ObservableObject {
   @Published var outfitNameDraft: OutfitNameDraft?
   @Published var confirmRemoveOutfit = false
   private var widgetStyleWorkItem: DispatchWorkItem?
-  private var isWindowVisible: Bool = false
+  private(set) var isWindowVisible: Bool = false
   private var previewTimer: Timer?
 
   let timelineModel = TimelineEditorViewModel()

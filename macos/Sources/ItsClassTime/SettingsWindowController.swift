@@ -44,8 +44,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     window.orderFrontRegardless()
 
     // 从菜单栏常驻(.accessory)切到常规窗口(.regular)时，下一轮主循环再次置前以确保可靠唤出。
-    DispatchQueue.main.async { [weak window] in
-      guard let window else { return }
+    DispatchQueue.main.async { [weak self, weak window] in
+      guard let self, let window, self.window === window,
+            self.settingsViewModel.isWindowVisible else { return }
       NSApp.activate(ignoringOtherApps: true)
       window.makeKeyAndOrderFront(nil)
       window.orderFrontRegardless()
