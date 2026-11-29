@@ -107,8 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.monitor?.isCurrent(batch) == true
               && Services.shared.config.revision == batch.revision
               && (0..<Double(BoundaryWait.lateTolerance + 1)).contains(Date().timeIntervalSince(batch.date))
-          }, onDelivered: { [weak self] event in
-            self?.visualAlerts.showBoundary(event)
+          }, onDelivered: { [weak self] alert in
+            self?.visualAlerts.showBoundary(alert)
           })
         }
         Services.shared.refresh()

@@ -9,8 +9,11 @@ struct VisualAlertOptions: View {
     let config = services.config
     let settings = config.notifications.visuals
     let now = nowClock()
-    let current = services.snapshot.current?.kind ?? services.snapshot.next?.kind ?? .focus
-    let stageColor = WidgetPalette.configuredColor(current, colors: config.presentation.style.colors, highContrast: false)
+    let snapshot = evaluate(services.plan(for: now).segments, now: now)
+    let alert = BoundaryAlert.preview(snapshot: snapshot, now: now)
+    let stageColor = WidgetPalette.configuredColor(
+      alert.accentKind, colors: config.presentation.style.colors, highContrast: false
+    )
     VStack(alignment: .leading, spacing: 12) {
       if !services.settingsWriteError.isEmpty {
         Text(services.settingsWriteError).foregroundStyle(.orange)
@@ -34,17 +37,15 @@ struct VisualAlertOptions: View {
                 EdgeAccentView(color: WidgetPalette.color(fromHex: settings[.flash]) ?? stageColor)
               }
               if settings.dropClockAlert {
-                let factor = CGFloat(settings.scalePercent) / 100
-                let width = CGFloat(settings.style.isDial ? 118 : 172) * factor
-                let height = CGFloat(settings.style.isDial ? 118 : 96) * factor
-                VisualClockFace(time: TimeOfDay(hour: now.hour, minute: now.minute),
-                                settings: settings, stageColor: stageColor)
-                  .frame(width: width, height: height)
+                let size = VisualClockCard.nominalSize(for: settings.style)
+                let factor = (settings.style.isDial ? 0.53 : 0.65) * CGFloat(settings.scalePercent) / 100
+                VisualClockCard(alert: alert, settings: settings, stageColor: stageColor)
+                  .frame(width: size.width * factor, height: size.height * factor)
                   .padding(7)
                   .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: settings.position.alignment)
               }
             }
-            .frame(height: 164)
+            .frame(height: settings.dropClockAlert ? 220 : 164)
           }
           Button("测试视觉提醒") { viewModel.visualFeedback = viewModel.onTestVisual() }
             .adaptiveGlassButton(prominent: true)

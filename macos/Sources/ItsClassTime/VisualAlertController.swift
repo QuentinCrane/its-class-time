@@ -3,6 +3,29 @@ import ClassTimeEngine
 import QuartzCore
 import SwiftUI
 
+extension BoundaryAlert {
+  static func preview(snapshot: Snapshot, now: WallClock) -> BoundaryAlert {
+    let currentTime = TimeOfDay(hour: now.hour, minute: now.minute)
+    if let segment = snapshot.current ?? snapshot.next {
+      let isCurrent = snapshot.current != nil
+      let stage: String
+      if segment.kind == .focus {
+        stage = isCurrent ? "第 \(segment.focusOrdinal) 节" : "即将上课"
+      } else {
+        stage = Formatters.segmentKindLabel(segment.kind)
+      }
+      return BoundaryAlert(
+        title: "阶段到点预览", body: segment.label, stageBadge: stage, rangeText: Formatters.range(segment),
+        clockTime: isCurrent ? currentTime : segment.start, accentKind: segment.kind
+      )
+    }
+    return BoundaryAlert(
+      title: "开始啦", body: "到点时将以这种视觉效果提醒你", stageBadge: "第 1 节",
+      rangeText: "08:00–08:45", clockTime: currentTime, accentKind: .focus
+    )
+  }
+}
+
 @MainActor
 final class VisualAlertController {
   private var flashPanel: NonActivatingPanel?
@@ -12,11 +35,10 @@ final class VisualAlertController {
   private var clockDeadline: TimeInterval?
   private var clockRemaining: TimeInterval = 0
 
-  func showBoundary(_ event: BoundaryEvent) {
+  func showBoundary(_ alert: BoundaryAlert) {
     let config = Services.shared.config
     guard config.notifications.enabled, !config.notifications.muted else { return }
-    show(time: TimeOfDay(hour: event.at.hour, minute: event.at.minute),
-         kind: event.segment.kind, config: config)
+    show(alert, config: config)
   }
 
   func showPreview() -> String {
@@ -24,9 +46,7 @@ final class VisualAlertController {
     guard config.notifications.visuals.hasEnabledEffect else { return "请先开启一种到点效果。" }
     let now = nowClock()
     let snapshot = evaluate(Services.shared.plan(for: now).segments, now: now)
-    let kind = snapshot.current?.kind ?? snapshot.next?.kind ?? .focus
-    let time = snapshot.current == nil ? snapshot.next?.start : nil
-    if show(time: time ?? TimeOfDay(hour: now.hour, minute: now.minute), kind: kind, config: config) {
+    if show(BoundaryAlert.preview(snapshot: snapshot, now: now), config: config) {
       return "已预览视觉效果。悬停可以留住时钟，点击即可关闭。"
     }
     return "当前显示器无法显示视觉效果。"
@@ -41,7 +61,7 @@ final class VisualAlertController {
   }
 
   @discardableResult
-  private func show(time: TimeOfDay, kind: SegmentKind, config: AppConfig) -> Bool {
+  private func show(_ alert: BoundaryAlert, config: AppConfig) -> Bool {
     let settings = config.notifications.visuals
     let presentation = config.presentation
     guard settings.hasEnabledEffect, let screen = DisplayCatalog.findScreen(id: presentation.monitorId),
@@ -51,13 +71,15 @@ final class VisualAlertController {
     let area = DisplayCatalog.widgetFrame(screen, presentation: presentation)
     let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-    let accent = WidgetPalette.configuredColor(kind, colors: presentation.style.colors, highContrast: highContrast)
+    let accent = WidgetPalette.configuredColor(
+      alert.accentKind, colors: presentation.style.colors, highContrast: highContrast
+    )
     if settings.screenEdgeFlash {
       let flash = highContrast ? accent : (WidgetPalette.color(fromHex: settings[.flash]) ?? accent)
       showFlash(in: area, color: flash, reduceMotion: reduceMotion, hideInFullscreen: presentation.hideInFullscreen)
     }
     if settings.dropClockAlert {
-      showClock(in: area, time: time, settings: settings, accent: accent, reduceMotion: reduceMotion,
+      showClock(in: area, alert: alert, settings: settings, accent: accent, reduceMotion: reduceMotion,
                 hideInFullscreen: presentation.hideInFullscreen)
     }
     return true
@@ -112,13 +134,13 @@ final class VisualAlertController {
     DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: end)
   }
 
-  private func showClock(in area: NSRect, time: TimeOfDay, settings: VisualAlertSettings, accent: Color,
+  private func showClock(in area: NSRect, alert: BoundaryAlert, settings: VisualAlertSettings, accent: Color,
                          reduceMotion: Bool, hideInFullscreen: Bool) {
-    let diameter = settings.style.isDial ? 218.0 : 245.0
-    let scale = min(CGFloat(settings.scalePercent) / 100, (area.width - 28) / diameter,
-                    (area.height - 32) / diameter)
+    let design = VisualClockCard.nominalSize(for: settings.style)
+    let scale = min(CGFloat(settings.scalePercent) / 100, (area.width - 28) / design.width,
+                    (area.height - 32) / design.height)
     guard scale > 0 else { return }
-    let size = CGSize(width: diameter * scale, height: (settings.style.isDial ? 218 : 148) * scale)
+    let size = CGSize(width: design.width * scale, height: design.height * scale)
     let x: CGFloat
     switch settings.position {
     case .topLeft: x = area.minX + 14
@@ -129,8 +151,7 @@ final class VisualAlertController {
     let initial = reduceMotion ? target : target.offsetBy(dx: 0, dy: min(64, size.height / 2))
     let panel = panel(frame: initial, title: "ClassTime Visual Clock", level: .floating,
                       hideInFullscreen: hideInFullscreen)
-    let root = VisualClockFace(time: time, settings: settings, stageColor: accent)
-      .padding(8)
+    let root = VisualClockCard(alert: alert, settings: settings, stageColor: accent)
       .background {
         ActiveAlwaysHoverTracker { [weak self] inside, _ in self?.setClockHovered(inside) }
       }
@@ -239,15 +260,82 @@ struct EdgeAccentView: View {
   }
 }
 
-struct VisualClockFace: View {
-  let time: TimeOfDay
+struct VisualClockCard: View {
+  let alert: BoundaryAlert
   let settings: VisualAlertSettings
   let stageColor: Color
   @Environment(\.colorSchemeContrast) private var contrast
 
+  private static let inset: CGFloat = 8
+  private static let detailsHeight: CGFloat = 74
+
+  static func nominalSize(for style: VisualAlertSettings.ClockStyle) -> CGSize {
+    CGSize(width: style.isDial ? 236 : 268, height: faceHeight(for: style) + detailsHeight + 3 * inset)
+  }
+
+  private static func faceHeight(for style: VisualAlertSettings.ClockStyle) -> CGFloat {
+    style.isDial ? 202 : 110
+  }
+
+  private var heading: String {
+    alert.stageBadge == alert.title ? alert.title : "\(alert.stageBadge) · \(alert.title)"
+  }
+
+  private var additionalRange: String {
+    alert.body.contains(alert.rangeText) ? "" : alert.rangeText
+  }
+
   var body: some View {
     let palette = ClockPalette(settings: settings, stageColor: stageColor, highContrast: contrast == .increased)
-    return GeometryReader { geometry in
+    let nominal = Self.nominalSize(for: settings.style)
+    let faceHeight = Self.faceHeight(for: settings.style)
+    let faceWidth = settings.style.isDial ? faceHeight : nominal.width - 2 * Self.inset
+    GeometryReader { geometry in
+      let scale = min(geometry.size.width / nominal.width, geometry.size.height / nominal.height)
+      VStack(spacing: Self.inset) {
+        VisualClockFace(time: alert.clockTime, settings: settings, palette: palette)
+          .frame(width: faceWidth, height: faceHeight)
+        VStack(spacing: 3) {
+          Text(heading)
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+          Text(alert.body)
+            .font(.system(size: 12))
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+          if !additionalRange.isEmpty {
+            Text(additionalRange)
+              .font(.system(size: 11, design: .monospaced))
+              .foregroundStyle(palette.ink.opacity(0.8))
+          }
+        }
+        .foregroundStyle(palette.ink)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.detailsHeight)
+        .background(palette.body, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+          RoundedRectangle(cornerRadius: 12).strokeBorder(palette.accent.opacity(0.48), lineWidth: 1)
+        }
+      }
+      .padding(Self.inset)
+      .frame(width: nominal.width, height: nominal.height)
+      .scaleEffect(scale)
+      .frame(width: geometry.size.width, height: geometry.size.height)
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("作息时钟 \(alert.clockTime.descriptionText)，\(heading)，\(alert.body) \(additionalRange)")
+  }
+}
+
+private struct VisualClockFace: View {
+  let time: TimeOfDay
+  let settings: VisualAlertSettings
+  let palette: ClockPalette
+
+  var body: some View {
+    GeometryReader { geometry in
       let unit = min(geometry.size.width, geometry.size.height)
       let shell: AnyShape = settings.style.isDial
         ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: unit * 0.16))

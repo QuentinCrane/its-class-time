@@ -5,10 +5,13 @@ import ClassTimeEngine
 import Foundation
 import UserNotifications
 
-struct ComposedNotification: Equatable {
-  var title: String
-  var body: String
-  var event: BoundaryEvent?
+struct BoundaryAlert: Equatable {
+  let title: String
+  let body: String
+  let stageBadge: String
+  let rangeText: String
+  let clockTime: TimeOfDay
+  let accentKind: SegmentKind
 }
 
 @MainActor
@@ -86,7 +89,7 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
   func showBoundary(
     events: [BoundaryEvent],
     isCurrent: @escaping @MainActor () -> Bool,
-    onDelivered: @escaping @MainActor (BoundaryEvent) -> Void
+    onDelivered: @escaping @MainActor (BoundaryAlert) -> Void
   ) {
     guard let center else { return }
     Task {
@@ -97,10 +100,9 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
             let message = Self.compose(events: events, settings: Services.shared.config.notifications)
       else { return }
       do {
-        try await deliver(message, using: center)
-        if current == .authorized, settings.alertSetting == .enabled,
-           isCurrent(), let event = message.event {
-          onDelivered(event)
+        try await deliver(title: message.title, body: message.body, using: center)
+        if current == .authorized, settings.alertSetting == .enabled, isCurrent() {
+          onDelivered(message)
         }
       } catch {
         NSLog("ClassTime notification delivery failed: %@", error.localizedDescription)
@@ -126,10 +128,7 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
       return "未获得系统通知权限，请在「系统设置 → 通知」中允许 It's Class Time!。"
     }
     do {
-      try await deliver(
-        ComposedNotification(title: "通知正常", body: "到边界时，会像这样提醒你"),
-        using: center
-      )
+      try await deliver(title: "通知正常", body: "到边界时，会像这样提醒你", using: center)
       return "已向 macOS 发送测试通知。"
     } catch {
       return "投递失败：\(error.localizedDescription)"
@@ -146,10 +145,10 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
     await Permission(center.notificationSettings().authorizationStatus)
   }
 
-  private func deliver(_ message: ComposedNotification, using center: UNUserNotificationCenter) async throws {
+  private func deliver(title: String, body: String, using center: UNUserNotificationCenter) async throws {
     let content = UNMutableNotificationContent()
-    content.title = message.title
-    content.body = message.body
+    content.title = title
+    content.body = body
     content.sound = .default
     try await center.add(UNNotificationRequest(
       identifier: "classtime.\(UUID().uuidString)", content: content, trigger: nil
@@ -178,7 +177,7 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
   static func compose(
     events rawEvents: [BoundaryEvent],
     settings: NotificationSettings
-  ) -> ComposedNotification? {
+  ) -> BoundaryAlert? {
     guard settings.enabled && !settings.muted else { return nil }
 
     func isAllowed(_ kind: BoundaryKind) -> Bool {
@@ -215,6 +214,14 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
       "第 \(seg.focusOrdinal) 节"
     }
 
+    func alert(_ event: BoundaryEvent, title: String, body: String, stage: String) -> BoundaryAlert {
+      let segment = event.segment
+      return BoundaryAlert(
+        title: title, body: body, stageBadge: stage, rangeText: Formatters.range(segment),
+        clockTime: isStart(event.kind) ? segment.start : segment.end, accentKind: segment.kind
+      )
+    }
+
     func restText(_ seg: SegmentRef) -> String {
       switch seg.kind {
       case .lunch: return "午休时间，按今天的安排稍作休息"
@@ -245,10 +252,10 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
       let seg = start.segment
       switch start.kind {
       case .focusStart:
-        return ComposedNotification(
-          title: "开始啦",
+        return alert(
+          start, title: "开始啦",
           body: "\(ordinalText(seg))开始了（\(Formatters.range(seg))）",
-          event: start
+          stage: ordinalText(seg)
         )
       case .lunchStart:
         let title = (focusEnd != nil) ? "下课了" : "午休时间"
@@ -257,7 +264,7 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
         } else {
           restText(seg)
         }
-        return ComposedNotification(title: title, body: body, event: start)
+        return alert(start, title: title, body: body, stage: "午休时间")
       case .breakStart, .longBreakStart:
         let title = (focusEnd != nil) ? "下课了" : "休息一下"
         let body = if let fe = focusEnd {
@@ -265,28 +272,29 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
         } else {
           restText(seg)
         }
-        return ComposedNotification(title: title, body: body, event: start)
+        let stage = seg.kind == .longBreak ? "长休息" : "课间休息"
+        return alert(start, title: title, body: body, stage: stage)
       default:
         break
       }
     }
 
     if let fe = focusEnd {
-      return ComposedNotification(
-        title: "下课了",
+      return alert(
+        fe, title: "下课了",
         body: "\(ordinalText(fe.segment))结束，记得活动一下",
-        event: fe
+        stage: "\(ordinalText(fe.segment))结束"
       )
     }
 
     if let end = bestEnd {
       switch end.kind {
       case .lunchEnd:
-        return ComposedNotification(title: "午休结束", body: "接下来准备进入下午的安排", event: end)
+        return alert(end, title: "午休结束", body: "接下来准备进入下午的安排", stage: "午休结束")
       case .longBreakEnd:
-        return ComposedNotification(title: "休息结束", body: "准备好下一段安排", event: end)
+        return alert(end, title: "休息结束", body: "准备好下一段安排", stage: "休息结束")
       case .breakEnd:
-        return ComposedNotification(title: "继续加油", body: "课间结束，准备好下一节", event: end)
+        return alert(end, title: "继续加油", body: "课间结束，准备好下一节", stage: "课间结束")
       default:
         return nil
       }
