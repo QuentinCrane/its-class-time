@@ -38,6 +38,26 @@ enum DisplayCatalog {
     presentation.usesFullDisplay ? screen.frame : screen.visibleFrame
   }
 
+  static func hasFullscreenWindow(on screen: NSScreen) -> Bool {
+    guard let top = primaryScreen?.frame.maxY,
+          let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+          ) as? [[String: Any]] else { return false }
+    let frame = screen.frame
+    let bounds = CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
+    let target = bounds.insetBy(dx: 2, dy: 2)
+    for window in windows {
+      guard window[kCGWindowLayer as String] as? Int == 0,
+            (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+            let raw = window[kCGWindowBounds as String] as? [String: Any],
+            let rect = CGRect(dictionaryRepresentation: raw as CFDictionary) else { continue }
+      let intersection = rect.intersection(bounds)
+      guard !intersection.isNull, intersection.width >= 100, intersection.height >= 80 else { continue }
+      return rect.contains(target)
+    }
+    return false
+  }
+
   static func screenContaining(point: NSPoint) -> NSScreen? {
     if let hit = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
       return hit

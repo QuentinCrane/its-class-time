@@ -105,6 +105,7 @@ public struct NotificationSettings: Equatable, Sendable {
   public var focusBoundaries: Bool = true
   public var restBoundaries: Bool = true
   public var lunchBoundaries: Bool = true
+  public var visuals = VisualAlertSettings()
 
   public init() {}
 }
@@ -457,6 +458,22 @@ public func parseConfig(_ text: String, error: inout String) -> AppConfig? {
     if let v = notif["lunchBoundaries"] {
       config.notifications.lunchBoundaries = boolFromAny(v, fallback: true)
     }
+    var visuals = VisualAlertSettings()
+    visuals.screenEdgeFlash = boolFromAny(notif["screenEdgeFlash"], fallback: false)
+    visuals.dropClockAlert = boolFromAny(notif["dropClockAlert"], fallback: false)
+    visuals.style = VisualAlertSettings.ClockStyle(rawValue: notif["dropClockStyle"] as? String ?? "") ?? .digital
+    visuals.position = VisualAlertSettings.Position(rawValue: notif["dropClockPosition"] as? String ?? "") ?? .topCenter
+    visuals.skin = VisualAlertSettings.Skin(rawValue: notif["dropClockSkin"] as? String ?? "") ?? .graphite
+    if let value = notif["dropClockScalePercent"] as? Double, value == 75 || value == 125 {
+      visuals.scalePercent = Int(value)
+    }
+    if let value = notif["dropClockHoldSeconds"] as? Double, value == 2 || value == 8 {
+      visuals.holdSeconds = Int(value)
+    }
+    for field in VisualAlertSettings.ColorField.allCases {
+      visuals[field] = notif[field.rawValue] as? String ?? ""
+    }
+    config.notifications.visuals = visuals
   }
 
   if let launch = root["launchAtLogin"] {
@@ -552,13 +569,22 @@ public func serializeConfig(_ config: AppConfig) -> String {
   if let coverTaskbar = config.presentation.coverTaskbar { presentation["coverTaskbar"] = coverTaskbar }
   presentation.merge(widgetStyleObject(config.presentation.style)) { _, styleValue in styleValue }
 
-  let notifications: [String: Any] = [
+  let visuals = config.notifications.visuals
+  var notifications: [String: Any] = [
     "enabled": config.notifications.enabled,
     "muted": config.notifications.muted,
     "focusBoundaries": config.notifications.focusBoundaries,
     "restBoundaries": config.notifications.restBoundaries,
     "lunchBoundaries": config.notifications.lunchBoundaries,
+    "screenEdgeFlash": visuals.screenEdgeFlash,
+    "dropClockAlert": visuals.dropClockAlert,
+    "dropClockStyle": visuals.style.rawValue,
+    "dropClockPosition": visuals.position.rawValue,
+    "dropClockSkin": visuals.skin.rawValue,
+    "dropClockScalePercent": visuals.scalePercent,
+    "dropClockHoldSeconds": visuals.holdSeconds,
   ]
+  for field in VisualAlertSettings.ColorField.allCases { notifications[field.rawValue] = visuals[field] }
 
   let root: [String: Any] = [
     "schemaVersion": config.schemaVersion,

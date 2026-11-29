@@ -1,0 +1,370 @@
+import AppKit
+import ClassTimeEngine
+import QuartzCore
+import SwiftUI
+
+@MainActor
+final class VisualAlertController {
+  private var flashPanel: NonActivatingPanel?
+  private var clockPanel: NonActivatingPanel?
+  private var flashEnd: DispatchWorkItem?
+  private var clockEnd: DispatchWorkItem?
+  private var clockDeadline: TimeInterval?
+  private var clockRemaining: TimeInterval = 0
+
+  func showBoundary(_ event: BoundaryEvent) {
+    let config = Services.shared.config
+    guard config.notifications.enabled, !config.notifications.muted else { return }
+    show(time: TimeOfDay(hour: event.at.hour, minute: event.at.minute),
+         kind: event.segment.kind, config: config)
+  }
+
+  func showPreview() -> String {
+    let config = Services.shared.config
+    guard config.notifications.visuals.hasEnabledEffect else { return "请先开启一种到点效果。" }
+    let now = nowClock()
+    let snapshot = evaluate(Services.shared.plan(for: now).segments, now: now)
+    let kind = snapshot.current?.kind ?? snapshot.next?.kind ?? .focus
+    let time = snapshot.current == nil ? snapshot.next?.start : nil
+    if show(time: time ?? TimeOfDay(hour: now.hour, minute: now.minute), kind: kind, config: config) {
+      return "已预览视觉效果。悬停可以留住时钟，点击即可关闭。"
+    }
+    return "当前显示器无法显示视觉效果。"
+  }
+
+  func stop() {
+    flashEnd?.cancel()
+    flashEnd = nil
+    flashPanel?.close()
+    flashPanel = nil
+    dismissClock(animated: false)
+  }
+
+  @discardableResult
+  private func show(time: TimeOfDay, kind: SegmentKind, config: AppConfig) -> Bool {
+    let settings = config.notifications.visuals
+    let presentation = config.presentation
+    guard settings.hasEnabledEffect, let screen = DisplayCatalog.findScreen(id: presentation.monitorId),
+          !presentation.hideInFullscreen || !DisplayCatalog.hasFullscreenWindow(on: screen) else { return false }
+
+    stop()
+    let area = DisplayCatalog.widgetFrame(screen, presentation: presentation)
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    let accent = WidgetPalette.configuredColor(kind, colors: presentation.style.colors, highContrast: highContrast)
+    if settings.screenEdgeFlash {
+      let flash = highContrast ? accent : (WidgetPalette.color(fromHex: settings[.flash]) ?? accent)
+      showFlash(in: area, color: flash, reduceMotion: reduceMotion, hideInFullscreen: presentation.hideInFullscreen)
+    }
+    if settings.dropClockAlert {
+      showClock(in: area, time: time, settings: settings, accent: accent, reduceMotion: reduceMotion,
+                hideInFullscreen: presentation.hideInFullscreen)
+    }
+    return true
+  }
+
+  private func panel(frame: NSRect, title: String, level: NSWindow.Level,
+                     hideInFullscreen: Bool) -> NonActivatingPanel {
+    let panel = NonActivatingPanel(
+      contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+      defer: false, allowFullScreenFrame: true
+    )
+    panel.title = title
+    panel.isReleasedWhenClosed = false
+    panel.level = level
+    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    panel.collectionBehavior.insert(hideInFullscreen ? .fullScreenNone : .fullScreenAuxiliary)
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hidesOnDeactivate = false
+    return panel
+  }
+
+  private func showFlash(in bounds: NSRect, color: Color, reduceMotion: Bool, hideInFullscreen: Bool) {
+    let panel = panel(frame: bounds, title: "ClassTime Edge Accent", level: .statusBar,
+                      hideInFullscreen: hideInFullscreen)
+    panel.ignoresMouseEvents = true
+    let view = NSHostingView(rootView: EdgeAccentView(color: color))
+    view.sizingOptions = []
+    view.frame = NSRect(origin: .zero, size: bounds.size)
+    view.wantsLayer = true
+    panel.contentView = view
+    flashPanel = panel
+    panel.orderFrontRegardless()
+
+    let duration: TimeInterval = reduceMotion ? 1.2 : 2.45
+    if !reduceMotion {
+      let pulse = CAKeyframeAnimation(keyPath: "opacity")
+      pulse.values = [0, 0.88, 0.16, 0.88, 0.16, 0.88, 0]
+      pulse.duration = duration
+      pulse.timingFunctions = (0..<6).map { _ in CAMediaTimingFunction(name: .easeInEaseOut) }
+      view.layer?.opacity = 0
+      view.layer?.add(pulse, forKey: "edgePulse")
+    } else {
+      view.layer?.opacity = 0.62
+    }
+    let end = DispatchWorkItem { [weak self, weak panel] in
+      guard let self, let panel, self.flashPanel === panel else { return }
+      panel.close()
+      self.flashPanel = nil
+      self.flashEnd = nil
+    }
+    flashEnd = end
+    DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: end)
+  }
+
+  private func showClock(in area: NSRect, time: TimeOfDay, settings: VisualAlertSettings, accent: Color,
+                         reduceMotion: Bool, hideInFullscreen: Bool) {
+    let diameter = settings.style.isDial ? 218.0 : 245.0
+    let scale = min(CGFloat(settings.scalePercent) / 100, (area.width - 28) / diameter,
+                    (area.height - 32) / diameter)
+    guard scale > 0 else { return }
+    let size = CGSize(width: diameter * scale, height: (settings.style.isDial ? 218 : 148) * scale)
+    let x: CGFloat
+    switch settings.position {
+    case .topLeft: x = area.minX + 14
+    case .topRight: x = area.maxX - size.width - 14
+    case .topCenter: x = area.midX - size.width / 2
+    }
+    let target = NSRect(x: x, y: area.maxY - size.height - 12, width: size.width, height: size.height)
+    let initial = reduceMotion ? target : target.offsetBy(dx: 0, dy: min(64, size.height / 2))
+    let panel = panel(frame: initial, title: "ClassTime Visual Clock", level: .floating,
+                      hideInFullscreen: hideInFullscreen)
+    let root = VisualClockFace(time: time, settings: settings, stageColor: accent)
+      .padding(8)
+      .background {
+        ActiveAlwaysHoverTracker { [weak self] inside, _ in self?.setClockHovered(inside) }
+      }
+      .accessibilityAction(named: Text("关闭时钟")) { [weak self] in self?.dismissClock(animated: true) }
+    let host = NSHostingView(rootView: root)
+    host.sizingOptions = []
+    host.frame = NSRect(origin: .zero, size: size)
+    host.autoresizingMask = [.width, .height]
+    panel.contentView = host
+    panel.acceptsMouseMovedEvents = true
+    panel.onMouseUpEvent = { [weak self] _ in self?.dismissClock(animated: true) }
+    clockPanel = panel
+    clockRemaining = TimeInterval(settings.holdSeconds)
+    panel.alphaValue = reduceMotion ? 1 : 0
+    panel.orderFrontRegardless()
+    if reduceMotion {
+      scheduleClockEnd()
+    } else {
+      NSAnimationContext.runAnimationGroup({ context in
+        context.duration = 0.42
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        panel.animator().setFrame(target, display: true)
+        panel.animator().alphaValue = 1
+      }, completionHandler: { [weak self, weak panel] in
+        Task { @MainActor in
+          guard let self, let panel, self.clockPanel === panel, !panel.frame.contains(NSEvent.mouseLocation)
+          else { return }
+          self.scheduleClockEnd()
+        }
+      })
+    }
+  }
+
+  private func setClockHovered(_ hovered: Bool) {
+    guard clockPanel != nil else { return }
+    if hovered {
+      if let deadline = clockDeadline {
+        clockRemaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+      }
+      clockEnd?.cancel()
+      clockEnd = nil
+      clockDeadline = nil
+    } else {
+      scheduleClockEnd()
+    }
+  }
+
+  private func scheduleClockEnd() {
+    guard clockEnd == nil, let panel = clockPanel else { return }
+    clockDeadline = ProcessInfo.processInfo.systemUptime + clockRemaining
+    let end = DispatchWorkItem { [weak self, weak panel] in
+      guard let self, let panel, self.clockPanel === panel else { return }
+      self.dismissClock(animated: true)
+    }
+    clockEnd = end
+    DispatchQueue.main.asyncAfter(deadline: .now() + clockRemaining, execute: end)
+  }
+
+  private func dismissClock(animated: Bool) {
+    clockEnd?.cancel()
+    clockEnd = nil
+    clockDeadline = nil
+    guard let panel = clockPanel else { return }
+    clockPanel = nil
+    if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      panel.ignoresMouseEvents = true
+      NSAnimationContext.runAnimationGroup({ context in
+        context.duration = 0.28
+        panel.animator().alphaValue = 0
+        panel.animator().setFrame(panel.frame.offsetBy(dx: 0, dy: 32), display: true)
+      }, completionHandler: { panel.close() })
+    } else {
+      panel.close()
+    }
+  }
+}
+
+struct EdgeAccentView: View {
+  let color: Color
+
+  var body: some View {
+    Canvas { context, size in
+      let width = min(22, min(size.height, size.width) / 9)
+      let rect = CGRect(origin: .zero, size: size).insetBy(dx: width / 4, dy: width / 4)
+      var glow = context
+      glow.addFilter(.blur(radius: width / 2))
+      glow.stroke(Path(rect), with: .color(color.opacity(0.57)), lineWidth: width)
+      context.stroke(Path(rect), with: .color(color.opacity(0.48)), lineWidth: width / 4)
+    }
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
+struct VisualClockFace: View {
+  let time: TimeOfDay
+  let settings: VisualAlertSettings
+  let stageColor: Color
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  var body: some View {
+    let palette = ClockPalette(settings: settings, stageColor: stageColor, highContrast: contrast == .increased)
+    return GeometryReader { geometry in
+      let unit = min(geometry.size.width, geometry.size.height)
+      let shell: AnyShape = settings.style.isDial
+        ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: unit * 0.16))
+      ZStack {
+        shell
+          .fill(.linearGradient(colors: [palette.body, palette.body.opacity(0.84)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing))
+          .shadow(color: .black.opacity(0.36), radius: 6, y: 4)
+        shell.stroke(palette.accent.opacity(0.60), lineWidth: 1)
+        if settings.style.isDial {
+          DialFace(time: time, roman: settings.style == .roman, palette: palette)
+            .padding(unit * 0.095)
+        } else {
+          digitalFace(palette, unit: unit)
+            .padding(unit * 0.12)
+        }
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("作息时钟 \(time.descriptionText)")
+  }
+
+  @ViewBuilder
+  private func digitalFace(_ palette: ClockPalette, unit: CGFloat) -> some View {
+    if settings.style == .panel {
+      Text(time.descriptionText)
+        .font(.system(size: unit * 0.4, weight: .semibold, design: .monospaced))
+        .lineLimit(1).minimumScaleFactor(0.5)
+        .foregroundStyle(palette.ink)
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.face, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(alignment: .bottom) {
+          Capsule().fill(palette.accent).frame(height: 2).padding(.horizontal, 9).padding(.bottom, 6)
+        }
+    } else {
+      HStack(spacing: 5) {
+        flipTile(time.hour, palette: palette, unit: unit)
+        flipTile(time.minute, palette: palette, unit: unit)
+      }
+    }
+  }
+  private func flipTile(_ value: Int, palette: ClockPalette, unit: CGFloat) -> some View {
+    Text(String(format: "%02d", value))
+      .font(.system(size: unit * 0.43, weight: .bold, design: .monospaced))
+      .lineLimit(1)
+      .minimumScaleFactor(0.55)
+      .foregroundStyle(palette.ink)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(palette.face, in: RoundedRectangle(cornerRadius: unit * 0.09))
+      .overlay(alignment: .center) {
+        Rectangle().fill(palette.body.opacity(0.6)).frame(height: 1)
+      }
+  }
+
+}
+
+private struct DialFace: View {
+  let time: TimeOfDay
+  let roman: Bool
+  let palette: ClockPalette
+
+  private let romanNumbers = ["XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"]
+
+  var body: some View {
+    GeometryReader { geometry in
+      let radius = min(geometry.size.width, geometry.size.height) / 2
+      ZStack {
+        Circle().fill(palette.face)
+        Circle().strokeBorder(palette.accent.opacity(0.65), lineWidth: 1)
+        ForEach(0..<60, id: \.self) { tick in
+          Capsule().fill(palette.ink.opacity(tick.isMultiple(of: 5) ? 0.88 : 0.35))
+            .frame(width: tick.isMultiple(of: 5) ? 1.5 : 0.8, height: radius * 0.08)
+            .offset(y: -radius * 0.89)
+            .rotationEffect(.degrees(Double(tick) * 6))
+        }
+        ForEach(0..<12, id: \.self) { hour in
+          let angle = Double(hour) * .pi / 6
+          Text(roman ? romanNumbers[hour] : String(hour == 0 ? 12 : hour))
+            .font(.system(size: radius * 0.17, weight: .semibold, design: roman ? .serif : .rounded))
+            .foregroundStyle(palette.ink)
+            .offset(x: sin(angle) * radius * 0.68, y: -cos(angle) * radius * 0.68)
+        }
+        hand(length: radius * 0.53, width: radius * 0.065,
+             angle: Double(time.hour % 12) * 30 + Double(time.minute) * 0.5, color: palette.ink)
+        hand(length: radius * 0.76, width: radius * 0.043,
+             angle: Double(time.minute) * 6, color: palette.accent)
+        Circle().fill(palette.accent).frame(width: radius * 0.10)
+      }
+    }
+  }
+
+  private func hand(length: CGFloat, width: CGFloat, angle: Double, color: Color) -> some View {
+    Capsule().fill(color).frame(width: width, height: length)
+      .offset(y: -length / 2)
+      .rotationEffect(.degrees(angle))
+  }
+}
+
+struct ClockPalette {
+  let body: Color
+  let face: Color
+  let ink: Color
+  let accent: Color
+
+  init(settings: VisualAlertSettings, stageColor: Color, highContrast: Bool = false) {
+    if highContrast {
+      body = Color(nsColor: .windowBackgroundColor)
+      face = Color(nsColor: .textBackgroundColor)
+      ink = .primary
+      accent = .primary
+      return
+    }
+
+    let colors: (String, String, String, String?) = switch settings.skin {
+    case .graphite: ("252B36", "171B23", "F3F7FF", nil)
+    case .ivory: ("EEE7DB", "FFF9EC", "372F2C", "8B5E45")
+    case .vintageGold: ("58401C", "2D2117", "FFE2A1", "CD974A")
+    case .cyberNeon: ("221933", "160D28", "EEEAFF", "F768D7")
+    case .retroMatrix: ("203126", "13221A", "B2F89B", "62D272")
+    case .oceanBlue: ("153B52", "0C2837", "C7F4FF", "4FBDDD")
+    }
+    body = WidgetPalette.color(fromHex: settings[.body].isEmpty ? colors.0 : settings[.body]) ?? .black
+    face = WidgetPalette.color(fromHex: settings[.face].isEmpty ? colors.1 : settings[.face]) ?? .black
+    ink = WidgetPalette.color(fromHex: settings[.ink].isEmpty ? colors.2 : settings[.ink]) ?? .white
+    accent = WidgetPalette.color(fromHex: settings[.accent].isEmpty ? (colors.3 ?? "") : settings[.accent])
+      ?? stageColor
+  }
+}
+
+extension VisualAlertSettings.ClockStyle {
+  var isDial: Bool { self == .mechanical || self == .roman }
+}

@@ -5,7 +5,7 @@ import ClassTimeEngine
 import QuartzCore
 import SwiftUI
 
-private final class NonActivatingPanel: NSPanel {
+final class NonActivatingPanel: NSPanel {
   var allowFullScreenFrame: Bool = false
   var onMouseDownEvent: ((NSEvent) -> Void)?
   var onMouseDraggedEvent: ((NSEvent) -> Void)?

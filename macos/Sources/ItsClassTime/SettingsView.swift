@@ -10,6 +10,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
   case display
   case appearance
   case notifications
+  case visualAlerts
   case general
 
   var id: String { rawValue }
@@ -24,6 +25,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .display: return "显示与位置"
     case .appearance: return "组件外观"
     case .notifications: return "通知"
+    case .visualAlerts: return "视觉提醒"
     case .general: return "常规"
     }
   }
@@ -37,6 +39,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .display: return "menubar.dock.rectangle"
     case .appearance: return "paintpalette"
     case .notifications: return "bell.badge"
+    case .visualAlerts: return "sparkles"
     case .general: return "gearshape"
     }
   }
@@ -96,6 +99,8 @@ final class SettingsViewModel: ObservableObject {
   @Published var showRestoreConfirm: Bool = false
   @Published var previewHovered: Bool = false
   @Published var testFeedback: String = "尚未发送测试通知。"
+  @Published var visualFeedback = ""
+  let onTestVisual: () -> String
 
   // 模板重命名防抖
   @Published var templateNameDraft: String = ""
@@ -119,7 +124,8 @@ final class SettingsViewModel: ObservableObject {
 
   let timelineModel = TimelineEditorViewModel()
 
-  init() {
+  init(onTestVisual: @escaping () -> String) {
+    self.onTestVisual = onTestVisual
     displays = DisplayCatalog.enumerateDisplays()
     syncDraftsFromConfig()
   }
@@ -802,6 +808,8 @@ struct SettingsRootView: View {
                   EmptyView()
                 case .notifications:
                   NotificationsSettingsPage(viewModel: viewModel)
+                case .visualAlerts:
+                  VisualAlertOptions(viewModel: viewModel)
                 case .general:
                   GeneralSettingsPage(onQuit: onQuit)
                 }

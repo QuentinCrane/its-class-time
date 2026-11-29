@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var settingsWindow: SettingsWindowController?
   private var menuBar: MenuBarController?
   private var monitor: BoundaryMonitor?
+  private let visualAlerts = VisualAlertController()
   private var observerToken: UUID?
   private var lockFileDescriptor: Int32 = -1
   private var isExiting = false
@@ -87,6 +88,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       guard let self, !self.isExiting else { return }
       if change == .all {
         self.monitor?.requestRefresh()
+        let notifications = Services.shared.config.notifications
+        if !notifications.enabled || notifications.muted || !notifications.visuals.hasEnabledEffect {
+          self.visualAlerts.stop()
+        }
       }
       self.applyState(presentationOnly: change == .presentation)
     }
@@ -97,11 +102,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let self, self.monitor?.isCurrent(batch) == true else { return }
         let events = Services.shared.takeFreshEvents(batch)
         if !events.isEmpty {
-          NotificationService.shared.showBoundary(events: events) { [weak self] in
+          NotificationService.shared.showBoundary(events: events, isCurrent: { [weak self] in
             self?.monitor?.isCurrent(batch) == true
               && Services.shared.config.revision == batch.revision
               && (0..<Double(BoundaryWait.lateTolerance + 1)).contains(Date().timeIntervalSince(batch.date))
-          }
+          }, onDelivered: { [weak self] event in
+            self?.visualAlerts.showBoundary(event)
+          })
         }
         Services.shared.refresh()
       }
@@ -234,9 +241,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func showSettings() {
     if settingsWindow == nil {
-      settingsWindow = SettingsWindowController { [weak self] in
-        self?.exitApplication()
-      }
+      settingsWindow = SettingsWindowController(
+        onRequestQuit: { [weak self] in self?.exitApplication() },
+        onTestVisual: { [weak self] in self?.visualAlerts.showPreview() ?? "" }
+      )
     }
     settingsWindow?.show()
   }
@@ -294,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     monitor?.stop()
     monitor = nil
+    visualAlerts.stop()
     menuBar?.destroy()
     menuBar = nil
     overlay?.close()

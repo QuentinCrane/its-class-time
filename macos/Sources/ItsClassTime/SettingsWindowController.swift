@@ -5,12 +5,13 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
   private var window: NSWindow?
-  private let settingsViewModel = SettingsViewModel()
+  private let settingsViewModel: SettingsViewModel
   private var allowTerminateClose = false
   private let onRequestQuit: () -> Void
 
-  init(onRequestQuit: @escaping () -> Void) {
+  init(onRequestQuit: @escaping () -> Void, onTestVisual: @escaping () -> String) {
     self.onRequestQuit = onRequestQuit
+    settingsViewModel = SettingsViewModel(onTestVisual: onTestVisual)
     super.init()
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification,
