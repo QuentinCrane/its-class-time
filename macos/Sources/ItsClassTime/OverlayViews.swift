@@ -405,7 +405,8 @@ struct FloatingBarView: View {
           color: WidgetPalette.configuredColor(segment.kind, colors: colors, highContrast: contrast == .increased),
           track: WidgetPalette.color(fromHex: colors[.trackColor]),
           onHover: model.isPreview ? nil : { inside, rect in
-            model.onSegmentHover?(inside ? segment.id : nil, rect)
+            // 由整个组件的退出事件关闭详情，分段间距不打断悬停。
+            if inside { model.onSegmentHover?(segment.id, rect) }
           }
         )
       }

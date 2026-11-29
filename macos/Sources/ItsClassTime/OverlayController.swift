@@ -759,7 +759,7 @@ final class OverlayController {
   }
 
   private func positionAndShowDetail(anchorRect: CGRect) {
-    guard let dPanel = detailPanel, let mPanel = mainPanel else { return }
+    guard let dPanel = detailPanel, !dPanel.isVisible, let mPanel = mainPanel else { return }
     let hosting = detailGlassHost?.hostingView
     hosting?.layoutSubtreeIfNeeded()
     let fitting = hosting?.fittingSize ?? NSSize(width: Self.detailWidth, height: 152)
@@ -798,9 +798,7 @@ final class OverlayController {
     let clamped = clampToWorkArea(origin: origin, size: cardSize, work: work)
     dPanel.setFrame(NSRect(origin: clamped, size: cardSize), display: true)
     dPanel.invalidateShadow()
-    if !dPanel.isVisible {
-      dPanel.orderFrontRegardless()
-    }
+    dPanel.orderFrontRegardless()
   }
 
   private func hideDetail() {
