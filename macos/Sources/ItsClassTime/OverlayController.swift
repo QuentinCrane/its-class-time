@@ -130,6 +130,7 @@ final class OverlayController {
     detailPanel = nil
     detailGlassHost = nil
     screenEdgePanel = nil
+    screenEdgeHosting = nil
   }
 
   private func createPanels() {
@@ -228,8 +229,7 @@ final class OverlayController {
     hideDetail()
     mainPanel?.alphaValue = 1.0
     mainPanel?.orderOut(nil)
-    screenEdgePanel?.alphaValue = 1.0
-    screenEdgePanel?.orderOut(nil)
+    orderOutScreenEdge()
   }
 
   func applyPresentation(animate: Bool = true) {
@@ -330,16 +330,14 @@ final class OverlayController {
         }, completionHandler: { [weak self] in
           Task { @MainActor in
             guard let self, self.transitionGeneration == gen else { return }
-            self.screenEdgePanel?.orderOut(nil)
-            self.screenEdgePanel?.alphaValue = 1.0
+            self.orderOutScreenEdge()
             self.isTransitioning = false
             self.finishPresentationUpdate()
           }
         })
       } else {
         isTransitioning = false
-        screenEdgePanel?.orderOut(nil)
-        screenEdgePanel?.alphaValue = 1.0
+        orderOutScreenEdge()
         panel.alphaValue = 1.0
         panel.orderFrontRegardless()
         finishPresentationUpdate()
@@ -597,28 +595,40 @@ final class OverlayController {
 
   // MARK: - 屏幕边框模式
 
+  private func orderOutScreenEdge() {
+    screenEdgePanel?.orderOut(nil)
+    screenEdgePanel?.alphaValue = 1.0
+    if let host = screenEdgeHosting, host.rootView.animatesHighlight {
+      host.rootView.animatesHighlight = false
+    }
+  }
+
   private func refreshScreenEdge(orderFront: Bool = true) {
     let pres = Services.shared.config.presentation
     guard let screen = DisplayCatalog.findScreen(id: pres.monitorId) else {
-      screenEdgePanel?.orderOut(nil)
+      orderOutScreenEdge()
       return
     }
     // 屏幕边框沿目标显示器完整四边（screen.frame）贴合绘制，包含菜单栏与 Dock 边缘区域；
     // 面板采用官方 .statusBar 层级并完全穿透鼠标点击，不阻挡菜单栏、Dock 或下拉菜单交互。
     let fullFrame = DisplayCatalog.widgetFrame(screen, presentation: pres)
     guard fullFrame.width > 10 && fullFrame.height > 10 else {
-      screenEdgePanel?.orderOut(nil)
+      orderOutScreenEdge()
       return
     }
 
     let now = nowClock()
     let plan = Services.shared.plan(for: now)
     let state = buildWidgetState(segments: plan.segments, now: now, scope: pres.scope)
+    let previousView = screenEdgeHosting?.rootView
+    let epoch = previousView.flatMap { $0.animatesHighlight ? $0.highlightEpoch : nil }
+      ?? ProcessInfo.processInfo.systemUptime
     let rootView = ScreenEdgePerimeterView(
       presentation: pres,
       segments: plan.segments,
       now: now,
-      progress: state.edgeProgress
+      progress: state.edgeProgress,
+      highlightEpoch: epoch
     )
 
     if screenEdgePanel == nil {

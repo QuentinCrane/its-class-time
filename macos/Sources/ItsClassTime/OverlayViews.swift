@@ -820,7 +820,11 @@ struct ScreenEdgePerimeterView: View {
   let now: WallClock
   let progress: Double
   var scale: CGFloat = 1
+  var isPreview = false
+  var animatesHighlight = true
+  var highlightEpoch: TimeInterval = 0
   @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let style = presentation.style
@@ -833,56 +837,78 @@ struct ScreenEdgePerimeterView: View {
     let current = evaluate(segments, now: now).current?.kind ?? .focus
     let track = WidgetPalette.color(fromHex: colors[.trackColor]) ?? Color.primary.opacity(0.26)
     let accent = WidgetPalette.configuredColor(current, colors: colors, highContrast: highContrast)
+    let showsHighlight = EdgeProgressHighlight.isVisible(enabled: style.screenEdgeHighlight,
+      highContrast: highContrast, hasPlan: !segments.isEmpty, progress: progress)
 
-    Canvas { context, size in
-      let edge = min(size.width, size.height)
-      guard edge > 4 else { return }
-      let inset = min(CGFloat(style.screenEdgeInsetDip) * scale, edge / 4)
-      let frame = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
-      let rail = BorderRail(frame: frame, thickness: max(1.2, CGFloat(style.screenEdgeThickness) * scale))
+    func runColor(_ kind: SegmentKind?, _ elapsed: Bool) -> Color {
+      guard let kind else { return track.opacity(elapsed ? 0.95 : 0.6) }
+      return WidgetPalette.configuredColor(kind, colors: colors, highContrast: highContrast)
+        .opacity(elapsed ? 1 : 0.44)
+    }
 
-      func draw(_ context: GraphicsContext) {
-        if schedule.isEmpty {
-          rail.fill(context, color: track)
-          let completed = [ScreenEdgeRun(begin: 0, end: progress, kind: current, elapsed: true)]
-          rail.fill(context, runs: completed) { _, _ in accent }
-        } else if !stops.isEmpty {
-          rail.fill(context, stops: stops)
-        } else {
-          rail.fill(context, runs: schedule) { kind, elapsed in
-            guard let kind else { return track.opacity(elapsed ? 0.95 : 0.6) }
-            return WidgetPalette.configuredColor(kind, colors: colors, highContrast: highContrast)
-              .opacity(elapsed ? 1 : 0.44)
+    func tint(at position: Double) -> Color {
+      if schedule.isEmpty { return position <= progress ? accent : track }
+      if !stops.isEmpty { return WidgetPalette.screenEdgeColorAt(stops: stops, position: position) }
+      if let run = schedule.first(where: { position >= $0.begin && position < $0.end }) {
+        return runColor(run.kind, run.elapsed)
+      }
+      return track
+    }
+
+    func frame(elapsed: TimeInterval?) -> some View {
+      Canvas { context, size in
+        let edge = min(size.width, size.height)
+        guard edge > 4 else { return }
+        let inset = min(CGFloat(style.screenEdgeInsetDip) * scale, edge / 4)
+        let frame = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+        let rail = BorderRail(frame: frame, thickness: max(1.2, CGFloat(style.screenEdgeThickness) * scale))
+
+        func draw(_ context: GraphicsContext) {
+          if schedule.isEmpty {
+            rail.fill(context, color: track)
+            let completed = [ScreenEdgeRun(begin: 0, end: progress, kind: current, elapsed: true)]
+            rail.fill(context, runs: completed) { _, _ in accent }
+          } else if !stops.isEmpty {
+            rail.fill(context, stops: stops)
+          } else {
+            rail.fill(context, runs: schedule, color: runColor)
+          }
+
+          if showsHighlight {
+            rail.drawHighlight(context, progress: progress, elapsed: elapsed, preview: isPreview,
+                               style: style.screenEdgeStyle, tint: tint)
           }
         }
 
-        if style.screenEdgeHighlight && progress > 0 && progress < 1 {
-          let point = rail.point(at: progress)
-          let diameter = rail.thickness
-          let marker = CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2,
-                              width: diameter, height: diameter)
-          context.fill(Path(ellipseIn: marker), with: .color(.white.opacity(highContrast ? 0.85 : 0.6)))
+        // 从同一条完整边框裁出不同宽度的轨道，让各轨道的时段和进度对齐。
+        var clipped = context
+        switch style.screenEdgeStyle {
+        case .solid:
+          draw(context)
+          return
+        case .doubleRail:
+          var rails = rail.band(from: 0, to: 0.30)
+          rails.addPath(rail.band(from: 0.70, to: 1))
+          clipped.clip(to: rails)
+        case .softLine:
+          clipped.clipToLayer { mask in
+            mask.fill(rail.path, with: .color(.white.opacity(0.34)))
+            mask.fill(rail.band(from: 0.28, to: 0.72), with: .color(.white))
+          }
         }
+        // 进度、底轨和高亮合成后一起裁剪，像素边缘的透明度只应用一次。
+        clipped.drawLayer { layer in draw(layer) }
       }
+    }
 
-      // 从同一条完整边框裁出不同宽度的轨道，让各轨道的时段和进度对齐。
-      var clipped = context
-      switch style.screenEdgeStyle {
-      case .solid:
-        draw(context)
-        return
-      case .doubleRail:
-        var rails = rail.band(from: 0, to: 0.30)
-        rails.addPath(rail.band(from: 0.70, to: 1))
-        clipped.clip(to: rails)
-      case .softLine:
-        clipped.clipToLayer { mask in
-          mask.fill(rail.path, with: .color(.white.opacity(0.34)))
-          mask.fill(rail.band(from: 0.28, to: 0.72), with: .color(.white))
+    return Group {
+      if showsHighlight && animatesHighlight && !reduceMotion {
+        TimelineView(.animation(minimumInterval: EdgeProgressHighlight.frameInterval)) { _ in
+          frame(elapsed: ProcessInfo.processInfo.systemUptime - highlightEpoch)
         }
+      } else {
+        frame(elapsed: nil)
       }
-      // 进度和底轨合成后一起裁剪，像素边缘的透明度只应用一次。
-      clipped.drawLayer { layer in draw(layer) }
     }
     .allowsHitTesting(false)
   }
@@ -927,17 +953,9 @@ private struct BorderRail {
 
   func fill(_ context: GraphicsContext, runs: [ScreenEdgeRun], color: (SegmentKind?, Bool) -> Color) {
     for piece in projectScreenEdgeRuns(runs, lengths: lengths) {
-      let rect = rects[piece.side]
-      let length = piece.end - piece.begin
-      guard length > 0 else { continue }
-      let portion: CGRect
-      switch piece.side {
-      case 0: portion = CGRect(x: rect.minX + piece.begin, y: rect.minY, width: length, height: rect.height)
-      case 1: portion = CGRect(x: rect.minX, y: rect.minY + piece.begin, width: rect.width, height: length)
-      case 2: portion = CGRect(x: rect.maxX - piece.end, y: rect.minY, width: length, height: rect.height)
-      default: portion = CGRect(x: rect.minX, y: rect.maxY - piece.end, width: rect.width, height: length)
-      }
-      context.fill(Path(portion), with: .color(color(piece.kind, piece.elapsed)))
+      guard piece.end > piece.begin else { continue }
+      let area = portion(side: piece.side, along: piece.begin...piece.end)
+      context.fill(Path(area), with: .color(color(piece.kind, piece.elapsed)))
     }
   }
 
@@ -964,13 +982,106 @@ private struct BorderRail {
     }
   }
 
-  func point(at fraction: Double) -> CGPoint {
-    var remaining = lengths.reduce(0, +) * fraction
-    for (index, length) in lengths.enumerated() {
-      if remaining <= length { return point(side: index, distance: remaining) }
-      remaining -= length
+  func drawHighlight(
+    _ context: GraphicsContext, progress: Double, elapsed: TimeInterval?, preview: Bool,
+    style: WidgetStyle.ScreenEdgeStyle, tint: (Double) -> Color
+  ) {
+    let perimeter = lengths.reduce(0, +)
+    let phase = preview ? EdgeProgressHighlight.steadyPhase : EdgeProgressHighlight.desktopPhase(elapsed: elapsed)
+    let light = EdgeProgressHighlight(perimeter: perimeter, thickness: thickness, progress: progress, phase: phase)
+    let dark = Color(.sRGB, red: 18 / 255, green: 24 / 255, blue: 38 / 255)
+    var sideStart = 0.0
+    for (side, length) in lengths.enumerated() {
+      defer { sideStart += length }
+      let sideEnd = sideStart + length
+      let tailStart = max(sideStart, light.head - light.tailLength)
+      let tailEnd = min(sideEnd, light.head)
+      if tailEnd > tailStart {
+        let tail = (tailStart - sideStart)...(tailEnd - sideStart)
+        let samples = (0...24).map { index in
+          let location = Double(index) / 24
+          let position = tailStart + location * (tailEnd - tailStart)
+          return (position: position, location: location, sample: light.sample(at: position))
+        }
+        if preview {
+          let pad = style == .solid ? 0.22 : 0.08
+          let tip = light.head - max(2.5, thickness * 0.9)
+          let opacity = EdgeProgressHighlight.previewOpacity(elapsed: elapsed)
+          let core = samples.map { point in
+            let brightness = point.position >= tip ? max(point.sample.core, 0.92) : point.sample.core
+            return Gradient.Stop(color: .white.opacity(brightness * opacity), location: point.location)
+          }
+          shade(context, side: side, along: tail, cross: pad...(1 - pad), stops: core)
+        } else {
+          var energized = context
+          energized.blendMode = .plusLighter
+          let boost = samples.map { point in
+            Gradient.Stop(color: tint(point.position / perimeter).opacity(0.24 * point.sample.boost),
+                          location: point.location)
+          }
+          shade(energized, side: side, along: tail, stops: boost)
+
+          let core = samples.map { point in
+            Gradient.Stop(color: .white.opacity(point.sample.core), location: point.location)
+          }
+          let split = min(tailEnd, max(tailStart, light.head - light.nearFrontLength))
+          var lit = context
+          lit.clip(to: Path(portion(side: side, along: tail)))
+          lit.clipToLayer { mask in
+            for (begin, end) in [(tailStart, split), (split, tailEnd)] where end > begin {
+              let area = portion(side: side, along: (begin - sideStart)...(end - sideStart))
+              let position = (begin + end) / 2
+              let stops = (0...8).map { index in
+                let fraction = Double(index) / 8
+                return Gradient.Stop(color: .white.opacity(light.crossOpacity(at: fraction, position: position)),
+                                     location: fraction)
+              }
+              let across = side.isMultiple(of: 2)
+                ? (CGPoint(x: area.midX, y: area.minY), CGPoint(x: area.midX, y: area.maxY))
+                : (CGPoint(x: area.minX, y: area.midY), CGPoint(x: area.maxX, y: area.midY))
+              mask.fill(Path(area), with: .linearGradient(Gradient(stops: stops),
+                startPoint: across.0, endPoint: across.1), style: FillStyle(antialiased: false))
+            }
+          }
+          shade(lit, side: side, along: tail, stops: core)
+        }
+      }
+
+      let leadStart = max(sideStart, light.head)
+      let leadEnd = min(sideEnd, light.head + light.leadLength)
+      if leadEnd > leadStart {
+        let lip = (0...8).map { index in
+          let location = Double(index) / 8
+          let position = max(light.head.nextUp, leadStart + location * (leadEnd - leadStart))
+          let opacity = preview ? 165.0 / 255.0 : light.sample(at: position).lip
+          return Gradient.Stop(color: dark.opacity(opacity), location: location)
+        }
+        shade(context, side: side, along: (leadStart - sideStart)...(leadEnd - sideStart), stops: lip)
+      }
     }
-    return point(side: 0, distance: 0)
+  }
+
+  private func shade(
+    _ context: GraphicsContext, side: Int, along: ClosedRange<Double>,
+    cross: ClosedRange<Double> = 0...1, stops: [Gradient.Stop]
+  ) {
+    let area = portion(side: side, along: along, cross: cross)
+    context.fill(Path(area), with: .linearGradient(Gradient(stops: stops),
+      startPoint: point(side: side, distance: along.lowerBound),
+      endPoint: point(side: side, distance: along.upperBound)), style: FillStyle(antialiased: false))
+  }
+
+  private func portion(side: Int, along: ClosedRange<Double>, cross: ClosedRange<Double> = 0...1) -> CGRect {
+    let rect = rects[side]
+    let offset = thickness * cross.lowerBound
+    let span = thickness * (cross.upperBound - cross.lowerBound)
+    let length = along.upperBound - along.lowerBound
+    switch side {
+    case 0: return CGRect(x: rect.minX + along.lowerBound, y: rect.minY + offset, width: length, height: span)
+    case 1: return CGRect(x: rect.minX + offset, y: rect.minY + along.lowerBound, width: span, height: length)
+    case 2: return CGRect(x: rect.maxX - along.upperBound, y: rect.minY + offset, width: length, height: span)
+    default: return CGRect(x: rect.minX + offset, y: rect.maxY - along.upperBound, width: span, height: length)
+    }
   }
 
   private func point(side: Int, distance: Double) -> CGPoint {

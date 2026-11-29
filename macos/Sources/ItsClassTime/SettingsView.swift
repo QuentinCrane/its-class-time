@@ -119,7 +119,7 @@ final class SettingsViewModel: ObservableObject {
   @Published var outfitNameDraft: OutfitNameDraft?
   @Published var confirmRemoveOutfit = false
   private var widgetStyleWorkItem: DispatchWorkItem?
-  private(set) var isWindowVisible: Bool = false
+  @Published private(set) var isWindowVisible: Bool = false
   private var previewTimer: Timer?
 
   let timelineModel = TimelineEditorViewModel()
@@ -159,17 +159,19 @@ final class SettingsViewModel: ObservableObject {
     return pres
   }
 
-  // —— 预览定时刷新（仅在窗口可见且位于「显示与位置」页时启用，不参与提醒调度） ——
+  var isLivePreviewActive: Bool {
+    isWindowVisible && selectedSection?.hasDisplayPreview == true && !previewExample
+  }
+
+  // —— 在设置窗口显示实际进度时刷新预览 ——
 
   private func syncPreviewTimer() {
-    let shouldRun = isWindowVisible && selectedSection?.hasDisplayPreview == true && !previewExample
-    if shouldRun {
+    if isLivePreviewActive {
       previewNow = nowClock()
       if previewTimer == nil {
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
           Task { @MainActor in
-            guard let self, self.isWindowVisible, self.selectedSection?.hasDisplayPreview == true,
-                  !self.previewExample else {
+            guard let self, self.isLivePreviewActive else {
               self?.stopPreviewTimer()
               return
             }
@@ -1825,6 +1827,7 @@ private struct DisplaySettingsPage: View {
         now: now,
         hovered: viewModel.previewHovered,
         clearGlass: clearGlass,
+        animatesHighlight: viewModel.isLivePreviewActive,
         onHoverChange: { viewModel.previewHovered = $0 }
       )
       if !services.settingsWriteError.isEmpty {

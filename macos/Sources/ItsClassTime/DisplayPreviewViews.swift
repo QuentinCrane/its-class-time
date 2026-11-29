@@ -97,6 +97,7 @@ struct DisplayLivePreviewCard: View {
   let now: WallClock
   let hovered: Bool
   let clearGlass: Bool
+  let animatesHighlight: Bool
   let onHoverChange: (Bool) -> Void
 
   var body: some View {
@@ -120,7 +121,8 @@ struct DisplayLivePreviewCard: View {
           segments: segments,
           state: state,
           now: now,
-          hovered: hovered
+          hovered: hovered,
+          animatesHighlight: animatesHighlight
         )
         .frame(maxWidth: .infinity)
         .frame(height: 112)
@@ -139,7 +141,8 @@ struct DisplayLivePreviewCard: View {
           segments: segments,
           state: state,
           now: now,
-          hovered: hovered
+          hovered: hovered,
+          animatesHighlight: animatesHighlight
         )
         .frame(width: 214, height: 112)
       }
@@ -180,6 +183,7 @@ struct WidgetOutfitThumbnail: View {
     var preview = outfit.applying(to: PresentationSettings())
     preview.visible = true
     preview.flushWithEdge = false
+    preview.style.screenEdgeHighlight = false
     return preview
   }
 
@@ -189,7 +193,8 @@ struct WidgetOutfitThumbnail: View {
     let now = WidgetExample.now
     let state = buildWidgetState(segments: segments, now: now, scope: presentation.scope)
     LiveComponentDetailPreview(
-      presentation: presentation, segments: segments, state: state, now: now, hovered: true
+      presentation: presentation, segments: segments, state: state, now: now, hovered: true,
+      animatesHighlight: false
     )
     .frame(height: 56)
     .allowsHitTesting(false)
@@ -205,13 +210,15 @@ private struct LiveComponentDetailPreview: View {
   let state: WidgetState
   let now: WallClock
   let hovered: Bool
+  let animatesHighlight: Bool
 
   var body: some View {
     GeometryReader { geometry in
       if presentation.visible {
         if presentation.view == .screenEdge {
           ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
-                                  progress: state.edgeProgress, scale: 0.55)
+                                  progress: state.edgeProgress, scale: 0.55, isPreview: true,
+                                  animatesHighlight: animatesHighlight)
             .padding(8)
         } else {
           ScaledWidgetPreview(presentation: presentation, segments: segments, now: now,
@@ -289,6 +296,7 @@ private struct LiveDesktopPositionPreview: View {
   let state: WidgetState
   let now: WallClock
   let hovered: Bool
+  let animatesHighlight: Bool
 
   private var menuBarMockLabel: String {
     switch presentation.menuBarDisplay {
@@ -371,7 +379,8 @@ private struct LiveDesktopPositionPreview: View {
             } else if !presentation.usesFullDisplay {
               if presentation.view == .screenEdge {
                 ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
-                                        progress: state.edgeProgress, scale: 0.35)
+                                        progress: state.edgeProgress, scale: 0.35, isPreview: true,
+                                        animatesHighlight: animatesHighlight)
               } else {
                 positionedOverlay(in: geo.size)
               }
@@ -397,7 +406,8 @@ private struct LiveDesktopPositionPreview: View {
           GeometryReader { geometry in
             if presentation.view == .screenEdge {
               ScreenEdgePerimeterView(presentation: presentation, segments: segments, now: now,
-                                      progress: state.edgeProgress, scale: 0.35)
+                                      progress: state.edgeProgress, scale: 0.35, isPreview: true,
+                                      animatesHighlight: animatesHighlight)
             } else {
               positionedOverlay(in: geometry.size)
             }
