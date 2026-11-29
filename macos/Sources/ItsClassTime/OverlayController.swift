@@ -114,7 +114,8 @@ final class OverlayController {
     for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         Task { @MainActor in
-          guard let self, self.isVisible, Services.shared.config.presentation.hideInFullscreen else { return }
+          guard let self, self.isVisible, !self.pointerDown, !self.isDragging,
+                Services.shared.config.presentation.hideInFullscreen else { return }
           self.applyPresentation(animate: false)
         }
       }
@@ -519,7 +520,7 @@ final class OverlayController {
   }
 
   private func shouldSuppress(_ presentation: PresentationSettings) -> Bool {
-    guard presentation.hideInFullscreen,
+    guard !pointerDown, !isDragging, presentation.hideInFullscreen,
           let screen = DisplayCatalog.findScreen(id: presentation.monitorId),
           DisplayCatalog.hasFullscreenWindow(on: screen) else { return false }
     if !suppressedForFullscreen {
@@ -928,10 +929,15 @@ final class OverlayController {
       return
     }
     pointerDown = false
+    defer {
+      // The release may have saved a different target display.
+      if !shouldSuppress(Services.shared.config.presentation) {
+        queueEdgeCollapse()
+      }
+    }
 
     guard isDragging, let panel = mainPanel else {
       isDragging = false
-      queueEdgeCollapse()
       return
     }
 
@@ -940,10 +946,7 @@ final class OverlayController {
     isDragging = false
 
     let bounds = panel.frame
-    guard let screen = panel.screen ?? DisplayCatalog.nearestScreen(to: bounds) else {
-      queueEdgeCollapse()
-      return
-    }
+    guard let screen = panel.screen ?? DisplayCatalog.nearestScreen(to: bounds) else { return }
     let saved = Services.shared.config.presentation
     let work = DisplayCatalog.widgetFrame(screen, presentation: saved)
 
@@ -985,7 +988,6 @@ final class OverlayController {
     if !Services.shared.updatePresentation(pres) {
       applyPresentation(animate: false)
     }
-    queueEdgeCollapse()
   }
 
   private func centerAlongCurrentEdge() {
