@@ -175,6 +175,10 @@ final class SettingsViewModel: ObservableObject {
     }
   }
 
+  func displayChoice(for savedID: String) -> DisplayChoice? {
+    displays.first { $0.matches(savedID) }
+  }
+
   func selectDisplay(_ id: String) {
     refreshDisplays()
     guard id.isEmpty || displays.contains(where: { $0.id == id }) else { return }
@@ -2196,8 +2200,7 @@ private struct DisplaySettingsPage: View {
 
   private func positionOptions(_ presentation: PresentationSettings) -> some View {
     let monitorID = presentation.monitorId
-    let missingDisplayID = !monitorID.isEmpty && !viewModel.displays.contains(where: { $0.id == monitorID })
-      ? monitorID : nil
+    let missingDisplayID = !monitorID.isEmpty && viewModel.displayChoice(for: monitorID) == nil ? monitorID : nil
     return SettingsCard {
       VStack(alignment: .leading, spacing: 12) {
         HStack(spacing: 8) {
@@ -2207,7 +2210,10 @@ private struct DisplaySettingsPage: View {
           DisplayMonitorPicker(
             displays: viewModel.displays, missingDisplayID: missingDisplayID,
             selection: Binding(
-              get: { services.config.presentation.monitorId },
+              get: {
+                let savedID = services.config.presentation.monitorId
+                return viewModel.displayChoice(for: savedID)?.id ?? savedID
+              },
               set: viewModel.selectDisplay
             )
           )

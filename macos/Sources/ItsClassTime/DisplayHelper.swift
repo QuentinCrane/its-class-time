@@ -3,13 +3,22 @@
 // 不误用 NSScreen.main（其仅代表当前键盘焦点所在屏幕）。
 import AppKit
 import ClassTimeEngine
+import ColorSync
 import SwiftUI
+
+private let displayUUIDPrefix = "display-uuid-"
 
 struct DisplayChoice: Identifiable, Equatable {
   let id: String
   let label: String
   let isPrimary: Bool
   let frame: NSRect
+  var legacyID: String? = nil
+
+  func matches(_ savedID: String) -> Bool {
+    id == savedID || legacyID == savedID ||
+      (savedID.hasPrefix(displayUUIDPrefix) && id == savedID.lowercased())
+  }
 }
 
 @MainActor
@@ -20,18 +29,38 @@ enum DisplayCatalog {
   }
 
   static func screenIdentifier(_ screen: NSScreen) -> String {
-    if let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
-      return "display-\(number.uint32Value)"
+    if let number = displayNumber(screen) {
+      return "display-\(number)"
     }
     return screen.localizedName
   }
 
-  static func findScreen(id: String) -> NSScreen? {
-    if !id.isEmpty,
-       let matched = NSScreen.screens.first(where: { screenIdentifier($0) == id }) {
-      return matched
+  private static func displayNumber(_ screen: NSScreen) -> CGDirectDisplayID? {
+    (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+  }
+
+  static func savedScreenIdentifier(_ screen: NSScreen) -> String {
+    guard let number = displayNumber(screen), number != kCGNullDirectDisplay,
+          let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue(),
+          CGDisplayGetDisplayIDFromUUID(uuid) == number,
+          let value = CFUUIDCreateString(nil, uuid) else {
+      return screenIdentifier(screen)
     }
-    return primaryScreen
+    return displayUUIDPrefix + (value as String).lowercased()
+  }
+
+  static func findScreen(id: String) -> NSScreen? {
+    let screens = NSScreen.screens
+    if id.hasPrefix(displayUUIDPrefix) {
+      let value = String(id.dropFirst(displayUUIDPrefix.count))
+      guard let parsed = UUID(uuidString: value),
+            let uuid = CFUUIDCreateFromString(nil, parsed.uuidString as CFString) else { return screens.first }
+      let number = CGDisplayGetDisplayIDFromUUID(uuid)
+      guard number != kCGNullDirectDisplay else { return screens.first }
+      return screens.first { displayNumber($0) == number } ?? screens.first
+    }
+    guard !id.isEmpty else { return screens.first }
+    return screens.first { screenIdentifier($0) == id } ?? screens.first
   }
 
   static func widgetFrame(_ screen: NSScreen, presentation: PresentationSettings) -> NSRect {
@@ -86,7 +115,8 @@ enum DisplayCatalog {
 
     var choices: [DisplayChoice] = screens.enumerated().map { idx, screen in
       let isPrimary = (idx == 0)
-      let id = screenIdentifier(screen)
+      let id = savedScreenIdentifier(screen)
+      let legacyID = screenIdentifier(screen)
       let frame = screen.frame
       let width = Int(frame.width.rounded())
       let height = Int(frame.height.rounded())
@@ -110,7 +140,8 @@ enum DisplayCatalog {
         }
       }
 
-      return DisplayChoice(id: id, label: label, isPrimary: isPrimary, frame: frame)
+      return DisplayChoice(id: id, label: label, isPrimary: isPrimary, frame: frame,
+                           legacyID: id == legacyID ? nil : legacyID)
     }
 
     choices.sort { lhs, rhs in

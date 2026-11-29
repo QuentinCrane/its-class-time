@@ -972,7 +972,7 @@ final class OverlayController {
 
     var pres = saved
     pres.edge = targetEdge
-    pres.monitorId = DisplayCatalog.screenIdentifier(screen)
+    pres.monitorId = DisplayCatalog.savedScreenIdentifier(screen)
 
     if targetEdge.isSide {
       pres.offsetX = 0
