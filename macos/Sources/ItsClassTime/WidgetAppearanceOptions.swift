@@ -22,7 +22,7 @@ struct WidgetAppearanceOptions: View {
     let presentation = viewModel.effectivePreviewPresentation
     shapeOptions(presentation)
     paletteOptions(presentation.style.colors)
-    outfitOptions(services.config.widgetOutfits)
+    outfitOptions(services.config.widgetOutfits, current: presentation)
   }
 
   private func styleBinding<T>(_ field: WritableKeyPath<WidgetStyle, T>) -> Binding<T> {
@@ -114,20 +114,19 @@ struct WidgetAppearanceOptions: View {
         Text("组件皮肤").font(.headline)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 8)], alignment: .leading) {
           ForEach(WidgetPresets.skins) { skin in
-            Button {
+            galleryButton(skin.name, selected: skin.colors == colors, action: {
               viewModel.editWidgetStyle { $0.colors = skin.colors }
-            } label: {
+            }) {
               HStack(spacing: 5) {
-                ForEach([WidgetColors.Field.focusColor, .restColor, .lunchColor], id: \.self) { field in
+                ForEach([WidgetColors.Field.focusColor, .restColor, .longRestColor, .lunchColor],
+                        id: \.self) { field in
                   Circle()
                     .fill(WidgetPalette.color(fromHex: skin.colors[field]) ?? field.defaultColor)
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
                 }
-                Text(skin.name)
               }
             }
-            .accessibilityAddTraits(skin.colors == colors ? .isSelected : [])
           }
         }
         Divider()
@@ -159,15 +158,18 @@ struct WidgetAppearanceOptions: View {
     }
   }
 
-  private func outfitOptions(_ saved: [WidgetOutfit]) -> some View {
-    let selected = saved.first { $0.name == viewModel.selectedOutfitName }
+  private func outfitOptions(_ saved: [WidgetOutfit], current: PresentationSettings) -> some View {
+    let selected = saved.first { $0.name == viewModel.selectedOutfitName } ?? saved.first
     return VStack(spacing: 12) {
       SettingsCard {
         VStack(alignment: .leading, spacing: 10) {
           Text("内置套装").font(.headline)
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], alignment: .leading) {
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 8)], alignment: .leading) {
             ForEach(WidgetPresets.outfits) { outfit in
-              Button(outfit.name) { viewModel.applyOutfit(outfit) }
+              galleryButton(outfit.name, selected: current.view == outfit.view && current.style == outfit.style,
+                            action: { viewModel.applyOutfit(outfit) }) {
+                WidgetOutfitThumbnail(outfit: outfit)
+              }
             }
           }
         }
@@ -175,19 +177,28 @@ struct WidgetAppearanceOptions: View {
       SettingsCard {
         VStack(alignment: .leading, spacing: 10) {
           Text("个人套装").font(.headline)
-          if !saved.isEmpty {
-            Picker("已保存的套装", selection: $viewModel.selectedOutfitName) {
-              Text("选择套装").tag("")
+          if let selected {
+            Picker("已保存的套装", selection: Binding(
+              get: { saved.first { $0.name == viewModel.selectedOutfitName }?.name ?? selected.name },
+              set: { viewModel.selectedOutfitName = $0 }
+            )) {
               ForEach(saved) { Text($0.name).tag($0.name) }
             }
-          }
-          if let selected {
+            HStack(spacing: 8) {
+              WidgetOutfitThumbnail(outfit: selected)
+                .frame(width: 116)
+              Text(outfitViewName(selected.view))
+                .font(.callout)
+                .foregroundStyle(Color.secondary)
+              Spacer(minLength: 0)
+            }
             HStack {
-              Text(selected.name).font(.callout)
-              Spacer()
               Button("应用套装") { viewModel.applyOutfit(selected) }
               Button("重命名") { viewModel.outfitNameDraft = OutfitNameDraft(name: selected.name) }
-              Button("删除", role: .destructive) { viewModel.confirmRemoveOutfit = true }
+              Button("删除", role: .destructive) {
+                viewModel.selectedOutfitName = selected.name
+                viewModel.confirmRemoveOutfit = true
+              }
             }
           }
           Button("保存当前套装") { viewModel.outfitNameDraft = OutfitNameDraft() }
@@ -195,6 +206,7 @@ struct WidgetAppearanceOptions: View {
         }
       }
     }
+    .foregroundStyle(Color.primary)
     .sheet(item: $viewModel.outfitNameDraft) { draft in
       OutfitNameSheet(draft: draft, onSave: { viewModel.saveOutfit(draft) },
                       onCancel: { viewModel.outfitNameDraft = nil })
@@ -204,6 +216,36 @@ struct WidgetAppearanceOptions: View {
       Button("删除", role: .destructive) { viewModel.removeSelectedOutfit() }
     } message: {
       Text("删除「\(viewModel.selectedOutfitName)」？当前组件外观会保留。")
+    }
+  }
+
+  private func galleryButton<Graphic: View>(
+    _ name: String, selected: Bool, action: @escaping () -> Void, @ViewBuilder graphic: () -> Graphic
+  ) -> some View {
+    Button(action: action) {
+      VStack(spacing: 4) {
+        graphic()
+        Text(name)
+          .font(.callout)
+          .foregroundStyle(Color.primary)
+      }
+      .frame(maxWidth: .infinity)
+      .padding(8)
+      .background(
+        selected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.04),
+        in: RoundedRectangle(cornerRadius: 9)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private func outfitViewName(_ mode: PresentationSettings.ViewMode) -> String {
+    switch mode {
+    case .bar: return "分节长条"
+    case .ring: return "圆环"
+    case .screenEdge: return "屏幕边框"
     }
   }
 }

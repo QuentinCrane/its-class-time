@@ -173,6 +173,30 @@ struct DisplayLivePreviewCard: View {
   }
 }
 
+struct WidgetOutfitThumbnail: View {
+  let outfit: WidgetOutfit
+
+  private var previewPresentation: PresentationSettings {
+    var preview = outfit.applying(to: PresentationSettings())
+    preview.visible = true
+    preview.flushWithEdge = false
+    return preview
+  }
+
+  var body: some View {
+    let presentation = previewPresentation
+    let segments = WidgetExample.segments
+    let now = WidgetExample.now
+    let state = buildWidgetState(segments: segments, now: now, scope: presentation.scope)
+    LiveComponentDetailPreview(
+      presentation: presentation, segments: segments, state: state, now: now, hovered: true
+    )
+    .frame(height: 56)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
 // MARK: - 左侧近景预览
 
 private struct LiveComponentDetailPreview: View {
@@ -192,7 +216,8 @@ private struct LiveComponentDetailPreview: View {
         } else {
           ScaledWidgetPreview(presentation: presentation, segments: segments, now: now,
                               collapsed: presentation.autoHideAtEdge && !hovered,
-                              available: CGSize(width: max(1, geometry.size.width - 20), height: 96))
+                              available: CGSize(width: max(1, geometry.size.width - 20),
+                                                height: max(1, geometry.size.height - 16)))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       } else {
