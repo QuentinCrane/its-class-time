@@ -279,14 +279,16 @@ final class SettingsViewModel: ObservableObject {
     }
   }
 
-  func commitWidgetStyle() {
+  @discardableResult
+  func commitWidgetStyle() -> Bool {
     widgetStyleWorkItem?.cancel()
     widgetStyleWorkItem = nil
-    guard let style = pendingWidgetStyle else { return }
+    guard let style = pendingWidgetStyle else { return true }
     var presentation = Services.shared.config.presentation
     presentation.style = style
-    Services.shared.updatePresentation(presentation)
+    let saved = Services.shared.updatePresentation(presentation)
     pendingWidgetStyle = nil
+    return saved
   }
 
   func selectWidgetView(_ view: PresentationSettings.ViewMode) {
@@ -304,7 +306,16 @@ final class SettingsViewModel: ObservableObject {
     Services.shared.updatePresentation(presentation)
   }
 
+  func beginSavingCurrentOutfit() {
+    let services = Services.shared
+    guard outfitNameDraft == nil, services.config.widgetOutfits.count < WidgetOutfit.maxSaved,
+          commitWidgetStyle() else { return }
+    let appearance = services.config.presentation
+    outfitNameDraft = OutfitNameDraft(operation: .create(view: appearance.view, style: appearance.style))
+  }
+
   func saveOutfit(_ draft: OutfitNameDraft) {
+    guard outfitNameDraft === draft else { return }
     guard let name = WidgetOutfit.cleanedName(draft.name) else {
       draft.error = "输入 1–36 个字符作为套装名称。"
       return
@@ -315,19 +326,19 @@ final class SettingsViewModel: ObservableObject {
       draft.error = "已存在同名套装。"
       return
     }
-    if let original = draft.originalName {
+    switch draft.operation {
+    case .rename(let original):
       guard let index = outfits.firstIndex(where: { $0.name == original }) else {
         draft.error = "该套装已不存在。"
         return
       }
       outfits[index].name = name
-    } else {
+    case .create(let view, let style):
       guard outfits.count < WidgetOutfit.maxSaved else {
         draft.error = "个人套装最多可保存 \(WidgetOutfit.maxSaved) 套。"
         return
       }
-      let presentation = effectivePreviewPresentation
-      outfits.append(WidgetOutfit(name: name, view: presentation.view, style: presentation.style))
+      outfits.append(WidgetOutfit(name: name, view: view, style: style))
     }
     guard services.updateWidgetOutfits(outfits) else {
       draft.error = "无法保存套装，请检查配置文件夹的写入权限。"

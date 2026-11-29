@@ -9,14 +9,27 @@ enum WidgetAppearanceSection: String, CaseIterable {
 
 @MainActor
 final class OutfitNameDraft: ObservableObject, Identifiable {
+  enum Operation {
+    case create(view: PresentationSettings.ViewMode, style: WidgetStyle)
+    case rename(String)
+  }
+
   let id = UUID()
-  let originalName: String?
+  let operation: Operation
   @Published var name: String
   @Published var error = ""
 
-  init(name: String? = nil) {
-    originalName = name
-    self.name = name ?? ""
+  var originalName: String? {
+    if case .rename(let original) = operation { return original }
+    return nil
+  }
+
+  init(operation: Operation) {
+    self.operation = operation
+    switch operation {
+    case .create: name = ""
+    case .rename(let original): name = original
+    }
   }
 }
 
@@ -320,14 +333,14 @@ struct WidgetAppearanceOptions: View {
             }
             HStack {
               Button("应用套装") { viewModel.applyOutfit(selected) }
-              Button("重命名") { viewModel.outfitNameDraft = OutfitNameDraft(name: selected.name) }
+              Button("重命名") { viewModel.outfitNameDraft = OutfitNameDraft(operation: .rename(selected.name)) }
               Button("删除", role: .destructive) {
                 viewModel.selectedOutfitName = selected.name
                 viewModel.confirmRemoveOutfit = true
               }
             }
           }
-          Button("保存当前套装") { viewModel.outfitNameDraft = OutfitNameDraft() }
+          Button("保存当前套装", action: viewModel.beginSavingCurrentOutfit)
             .disabled(saved.count >= WidgetOutfit.maxSaved)
         }
       }
