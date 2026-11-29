@@ -96,14 +96,7 @@ struct VisualAlertOptions: View {
           Text("右上角").tag(VisualAlertSettings.Position.topRight)
           Text("左上角").tag(VisualAlertSettings.Position.topLeft)
         }
-        Picker("3D 时钟皮肤", selection: binding(\.skin)) {
-          Text("深邃金属").tag(VisualAlertSettings.Skin.graphite)
-          Text("象牙白瓷").tag(VisualAlertSettings.Skin.ivory)
-          Text("复古金铜").tag(VisualAlertSettings.Skin.vintageGold)
-          Text("霓虹赛博").tag(VisualAlertSettings.Skin.cyberNeon)
-          Text("复古荧光").tag(VisualAlertSettings.Skin.retroMatrix)
-          Text("海洋蔚蓝").tag(VisualAlertSettings.Skin.oceanBlue)
-        }
+        clockSkinGallery()
       }
     }
   }
@@ -134,6 +127,36 @@ struct VisualAlertOptions: View {
       }
       .accessibilityElement(children: .contain)
       .accessibilityLabel("3D 时钟样式")
+    }
+  }
+
+  private func clockSkinGallery() -> some View {
+    let selection = binding(\.skin)
+    let tiles = ForEach(VisualAlertSettings.Skin.allCases, id: \.self) { skin in
+      let selected = selection.wrappedValue == skin
+      appearanceGalleryButton(selected: selected, action: {
+        if selection.wrappedValue != skin { selection.wrappedValue = skin }
+      }) {
+        HStack(spacing: 7) {
+          ClockSkinSwatches(skin: skin)
+          Text(skin.title)
+            .font(.callout)
+            .lineLimit(1)
+          Image(systemName: "checkmark")
+            .font(.system(size: 11, weight: .semibold))
+            .opacity(selected ? 1 : 0)
+            .accessibilityHidden(true)
+        }
+        .frame(minHeight: 22)
+      }
+      .accessibilityLabel(skin.title)
+    }
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+    return VStack(alignment: .leading, spacing: 8) {
+      Text("3D 时钟皮肤").font(.headline)
+      LazyVGrid(columns: columns, spacing: 6) { tiles }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("3D 时钟皮肤")
     }
   }
 
@@ -212,6 +235,29 @@ struct VisualAlertOptions: View {
   }
 }
 
+private struct ClockSkinSwatches: View {
+  let skin: VisualAlertSettings.Skin
+
+  var body: some View {
+    var sample = VisualAlertSettings()
+    sample.skin = skin
+    let palette = ClockPalette(settings: sample, stageColor: .accentColor)
+    return HStack(spacing: 2) {
+      swatch(palette.body)
+      swatch(palette.face)
+      swatch(palette.faceInk)
+    }
+    .accessibilityHidden(true)
+  }
+
+  private func swatch(_ color: Color) -> some View {
+    Circle()
+      .fill(color)
+      .overlay { Circle().strokeBorder(.primary.opacity(0.28), lineWidth: 0.75) }
+      .frame(width: 9, height: 9)
+  }
+}
+
 private struct ClockStyleThumbnail: View {
   let style: VisualAlertSettings.ClockStyle
   @Environment(\.colorSchemeContrast) private var contrast
@@ -271,6 +317,19 @@ private extension VisualAlertSettings.ClockStyle {
     case .mechanical: return "机械表盘"
     case .panel: return "电子面板"
     case .roman: return "罗马表盘"
+    }
+  }
+}
+
+private extension VisualAlertSettings.Skin {
+  var title: String {
+    switch self {
+    case .graphite: return "深邃金属"
+    case .ivory: return "象牙白瓷"
+    case .vintageGold: return "复古金铜"
+    case .cyberNeon: return "霓虹赛博"
+    case .retroMatrix: return "复古荧光"
+    case .oceanBlue: return "海洋蔚蓝"
     }
   }
 }

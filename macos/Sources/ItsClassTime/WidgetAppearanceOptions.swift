@@ -348,20 +348,29 @@ struct WidgetAppearanceOptions: View {
 func appearanceGalleryButton<Graphic: View>(
   _ name: String, selected: Bool, action: @escaping () -> Void, @ViewBuilder graphic: () -> Graphic
 ) -> some View {
-  Button(action: action) {
+  appearanceGalleryButton(selected: selected, action: action) {
     VStack(spacing: 4) {
       graphic()
       Text(name)
         .font(.callout)
         .foregroundStyle(Color.primary)
     }
-    .frame(maxWidth: .infinity)
-    .padding(8)
-    .background(
-      selected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.04),
-      in: RoundedRectangle(cornerRadius: 9)
-    )
-    .contentShape(Rectangle())
+  }
+}
+
+@MainActor
+func appearanceGalleryButton<Label: View>(
+  selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Label
+) -> some View {
+  Button(action: action) {
+    label()
+      .frame(maxWidth: .infinity)
+      .padding(8)
+      .background(
+        selected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.04),
+        in: RoundedRectangle(cornerRadius: 9)
+      )
+      .contentShape(Rectangle())
   }
   .buttonStyle(.plain)
   .accessibilityAddTraits(selected ? .isSelected : [])
