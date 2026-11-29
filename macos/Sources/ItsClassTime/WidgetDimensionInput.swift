@@ -31,7 +31,8 @@ struct WidgetDimensionInput: NSViewRepresentable {
     stepper.action = #selector(Coordinator.step(_:))
     context.coordinator.install(field: field, stepper: stepper)
 
-    let row = NSStackView(views: [field, stepper])
+    let row = WidgetDimensionRow(views: [field, stepper])
+    row.coordinator = context.coordinator
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 4
@@ -48,6 +49,7 @@ struct WidgetDimensionInput: NSViewRepresentable {
     private weak var field: NSTextField?
     private weak var stepper: NSStepper?
     private var displayedValue: Int
+    private var scrollRemainder: CGFloat = 0
 
     init(input: WidgetDimensionInput) {
       self.input = input
@@ -74,6 +76,7 @@ struct WidgetDimensionInput: NSViewRepresentable {
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
+      scrollRemainder = 0
       guard let field else { return }
       commit(field.stringValue)
     }
@@ -99,6 +102,43 @@ struct WidgetDimensionInput: NSViewRepresentable {
     @objc func step(_ sender: NSStepper) {
       guard let field else { return }
       commit(field.currentEditor()?.string ?? field.stringValue, increment: sender.integerValue - displayedValue)
+    }
+
+    func scroll(_ event: NSEvent, in row: NSView) -> Bool {
+      guard let field, field.isEnabled, let window = field.window, window.isKeyWindow,
+            let editor = field.currentEditor() as? NSTextView,
+            window.firstResponder === editor, !editor.hasMarkedText() else {
+        scrollRemainder = 0
+        return false
+      }
+      let location = event.window == nil
+        ? window.convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
+      guard row.bounds.contains(row.convert(location, from: nil)) else {
+        scrollRemainder = 0
+        return false
+      }
+
+      let phase = event.phase
+      if !phase.intersection([.mayBegin, .began]).isEmpty { scrollRemainder = 0 }
+      defer {
+        if !phase.intersection([.ended, .cancelled]).isEmpty { scrollRemainder = 0 }
+      }
+      let delta = event.scrollingDeltaY
+      guard !phase.contains(.cancelled), delta.isFinite, abs(delta) > abs(event.scrollingDeltaX) else { return false }
+      if !event.momentumPhase.isEmpty { return true }
+
+      if event.hasPreciseScrollingDeltas {
+        let line = max(1, row.enclosingScrollView?.verticalLineScroll ?? 10)
+        scrollRemainder += delta
+        let span = CGFloat(input.limits.upperBound - input.limits.lowerBound)
+        let steps = Int(min(span, max(-span, scrollRemainder / line)))
+        scrollRemainder.formTruncatingRemainder(dividingBy: line)
+        if steps != 0 { commit(editor.string, increment: steps) }
+      } else {
+        scrollRemainder = 0
+        commit(editor.string, increment: delta > 0 ? 1 : -1)
+      }
+      return true
     }
 
     private func commit(_ text: String, increment: Int = 0) {
@@ -137,5 +177,14 @@ struct WidgetDimensionInput: NSViewRepresentable {
       }
       stepper?.integerValue = value
     }
+  }
+}
+
+private final class WidgetDimensionRow: NSStackView {
+  weak var coordinator: WidgetDimensionInput.Coordinator?
+
+  override func scrollWheel(with event: NSEvent) {
+    if coordinator?.scroll(event, in: self) == true { return }
+    super.scrollWheel(with: event)
   }
 }
