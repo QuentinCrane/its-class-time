@@ -1,6 +1,12 @@
 import ClassTimeEngine
 import SwiftUI
 
+enum WidgetAppearanceSection: String, CaseIterable {
+  case shape = "款式与尺寸"
+  case palette = "皮肤与配色"
+  case outfits = "套装"
+}
+
 @MainActor
 final class OutfitNameDraft: ObservableObject, Identifiable {
   let id = UUID()
@@ -20,9 +26,26 @@ struct WidgetAppearanceOptions: View {
 
   var body: some View {
     let presentation = viewModel.effectivePreviewPresentation
-    shapeOptions(presentation)
-    paletteOptions(presentation.style.colors)
-    outfitOptions(services.config.widgetOutfits, current: presentation)
+    VStack(alignment: .leading, spacing: 12) {
+      switch viewModel.appearanceSection {
+      case .shape:
+        shapeOptions(presentation)
+      case .palette:
+        paletteOptions(presentation.style.colors)
+      case .outfits:
+        outfitOptions(services.config.widgetOutfits, current: presentation)
+      }
+    }
+    .sheet(item: $viewModel.outfitNameDraft) { draft in
+      OutfitNameSheet(draft: draft, onSave: { viewModel.saveOutfit(draft) },
+                      onCancel: { viewModel.outfitNameDraft = nil })
+    }
+    .alert("删除套装", isPresented: $viewModel.confirmRemoveOutfit) {
+      Button("取消", role: .cancel) {}
+      Button("删除", role: .destructive) { viewModel.removeSelectedOutfit() }
+    } message: {
+      Text("删除「\(viewModel.selectedOutfitName)」？当前组件外观会保留。")
+    }
   }
 
   private func styleBinding<T>(_ field: WritableKeyPath<WidgetStyle, T>) -> Binding<T> {
@@ -207,16 +230,6 @@ struct WidgetAppearanceOptions: View {
       }
     }
     .foregroundStyle(Color.primary)
-    .sheet(item: $viewModel.outfitNameDraft) { draft in
-      OutfitNameSheet(draft: draft, onSave: { viewModel.saveOutfit(draft) },
-                      onCancel: { viewModel.outfitNameDraft = nil })
-    }
-    .alert("删除套装", isPresented: $viewModel.confirmRemoveOutfit) {
-      Button("取消", role: .cancel) {}
-      Button("删除", role: .destructive) { viewModel.removeSelectedOutfit() }
-    } message: {
-      Text("删除「\(viewModel.selectedOutfitName)」？当前组件外观会保留。")
-    }
   }
 
   private func galleryButton<Graphic: View>(

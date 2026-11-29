@@ -119,6 +119,7 @@ final class SettingsViewModel: ObservableObject {
   @Published var previewExample = false {
     didSet { syncPreviewTimer() }
   }
+  @Published var appearanceSection: WidgetAppearanceSection = .shape
   @Published private var pendingWidgetStyle: WidgetStyle?
   @Published var selectedOutfitName = ""
   @Published var outfitNameDraft: OutfitNameDraft?
@@ -1955,6 +1956,7 @@ private struct SegmentEditorView: View {
 private struct DisplaySettingsPage: View {
   @ObservedObject var viewModel: SettingsViewModel
   @ObservedObject private var services = Services.shared
+  @Namespace private var controlsTop
   let showAppearance: Bool
 
   var body: some View {
@@ -1985,23 +1987,47 @@ private struct DisplaySettingsPage: View {
           .font(.callout).foregroundStyle(.orange)
       }
 
-      ScrollView {
+      ScrollViewReader { proxy in
         VStack(alignment: .leading, spacing: 12) {
-          SettingsCard {
-            ViewModeChoiceGrid(selected: saved.view, clearGlass: clearGlass,
-                               onSelect: viewModel.selectWidgetView)
-          }
           if showAppearance {
-            WidgetAppearanceOptions(viewModel: viewModel)
-          } else {
-            displayOptions()
-            positionOptions(saved)
+            Picker("组件外观分组", selection: Binding(
+              get: { viewModel.appearanceSection },
+              set: { section in
+                guard section != viewModel.appearanceSection else { return }
+                viewModel.appearanceSection = section
+                proxy.scrollTo(controlsTop, anchor: .top)
+              }
+            )) {
+              ForEach(WidgetAppearanceSection.allCases, id: \.self) { section in
+                Text(section.rawValue).tag(section)
+              }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
           }
+
+          ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+              if !showAppearance || viewModel.appearanceSection == .shape {
+                SettingsCard {
+                  ViewModeChoiceGrid(selected: saved.view, clearGlass: clearGlass,
+                                     onSelect: viewModel.selectWidgetView)
+                }
+              }
+              if showAppearance {
+                WidgetAppearanceOptions(viewModel: viewModel)
+              } else {
+                displayOptions()
+                positionOptions(saved)
+              }
+            }
+            .padding(.vertical, 2)
+            .id(controlsTop)
+          }
+          .scrollContentBackground(.hidden)
+          .adaptiveScrollEdgeEffect(for: .top)
         }
-        .padding(.vertical, 2)
       }
-      .scrollContentBackground(.hidden)
-      .adaptiveScrollEdgeEffect(for: .top)
     }
     .onAppear { viewModel.refreshDisplays() }
   }
