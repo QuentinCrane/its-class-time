@@ -9,60 +9,29 @@ import SwiftUI
 @MainActor
 final class TimelineEditorViewModel: ObservableObject {
   @Published var pxPerHour: Double = 90.0
-  @Published var draggingSegmentId: String? = nil
-  @Published var dragMode: TimelineDragMode = .none
-  @Published var dragOriginStart: Int = 0
-  @Published var dragOriginEnd: Int = 0
-  @Published var dragCurrentStart: Int = 0
-  @Published var dragCurrentEnd: Int = 0
   @Published var hasInitialScroll: Bool = false
 
-  func beginDrag(segment: Segment, mode: TimelineDragMode) {
-    draggingSegmentId = segment.id
-    dragMode = mode
-    dragOriginStart = segment.start.totalMinutes
-    dragOriginEnd = segment.end.totalMinutes
-    dragCurrentStart = segment.start.totalMinutes
-    dragCurrentEnd = segment.end.totalMinutes
-  }
-
-  func updateDrag(deltaX: CGFloat, stepMinutes: Int) {
-    guard dragMode != .none else { return }
+  func rangeAfterDragging(
+    _ original: TimelineRange, mode: TimelineDragMode, deltaX: CGFloat, stepMinutes: Int
+  ) -> TimelineRange {
     let deltaMinutes = Int((Double(deltaX) * 60.0 / max(20.0, pxPerHour)).rounded())
-    let updated = draggedTimelineRange(
-      original: TimelineRange(start: dragOriginStart, end: dragOriginEnd),
-      mode: dragMode,
+    return draggedTimelineRange(
+      original: original,
+      mode: mode,
       deltaMinutes: deltaMinutes,
       stepMinutes: stepMinutes
     )
-    dragCurrentStart = updated.start
-    dragCurrentEnd = updated.end
   }
+}
 
-  func endDrag() -> (id: String, start: Int, end: Int, changed: Bool)? {
-    guard let id = draggingSegmentId, dragMode != .none else {
-      resetDrag()
-      return nil
-    }
-    let start = dragCurrentStart
-    let end = dragCurrentEnd
-    let changed = (start != dragOriginStart || end != dragOriginEnd)
-    resetDrag()
-    return (id, start, end, changed)
-  }
-
-  func resetDrag() {
-    draggingSegmentId = nil
-    dragMode = .none
-    dragOriginStart = 0
-    dragOriginEnd = 0
-    dragCurrentStart = 0
-    dragCurrentEnd = 0
-  }
+private struct TimelineDragPreview {
+  let segmentId: String
+  let range: TimelineRange
 }
 
 struct InteractiveTimelineView: View {
   @ObservedObject var model: TimelineEditorViewModel
+  @GestureState private var dragPreview: TimelineDragPreview? = nil
   let segments: [Segment]
   let viewingTodayPlan: Bool
   let snapMinutes: Int
@@ -149,7 +118,7 @@ struct InteractiveTimelineView: View {
               .contentShape(Rectangle())
               .gesture(
                 SpatialTapGesture(count: 2).onEnded { value in
-                  guard model.dragMode == .none else { return }
+                  guard dragPreview == nil else { return }
                   let rawMin = minuteForX(value.location.x)
                   let snapped = max(0, snapToTimelineStep(rawMin, step: snapMinutes))
                   if snapped >= 1439 {
@@ -199,40 +168,27 @@ struct InteractiveTimelineView: View {
 
             // 时段块
             ForEach(segments) { segment in
-              let isDraggingThis = (model.draggingSegmentId == segment.id)
-              let displayStart = isDraggingThis ? model.dragCurrentStart : segment.start.totalMinutes
-              let displayEnd = isDraggingThis ? model.dragCurrentEnd : segment.end.totalMinutes
-              let startX = xForMinute(displayStart)
-              let blockWidth = max(16.0, xForMinute(displayEnd) - startX)
-              let overlap = isDraggingThis && isOverlapping(dragId: segment.id, start: displayStart, end: displayEnd)
+              let original = TimelineRange(start: segment.start.totalMinutes, end: segment.end.totalMinutes)
+              let preview = dragPreview?.segmentId == segment.id ? dragPreview?.range : nil
+              let displayed = preview ?? original
+              let startX = xForMinute(displayed.start)
+              let blockWidth = max(16.0, xForMinute(displayed.end) - startX)
+              let overlap = preview != nil
+                && isOverlapping(dragId: segment.id, start: displayed.start, end: displayed.end)
 
               TimelineSegmentBlockView(
                 segment: segment,
-                displayStart: displayStart,
-                displayEnd: displayEnd,
+                displayStart: displayed.start,
+                displayEnd: displayed.end,
                 width: blockWidth,
                 isOverlap: overlap,
-                onDragBody: { deltaX in
-                  if model.draggingSegmentId == nil {
-                    model.beginDrag(segment: segment, mode: .move)
-                  }
-                  model.updateDrag(deltaX: deltaX, stepMinutes: snapMinutes)
+                dragPreview: $dragPreview,
+                rangeAfterDrag: { mode, deltaX in
+                  model.rangeAfterDragging(original, mode: mode, deltaX: deltaX, stepMinutes: snapMinutes)
                 },
-                onDragLeft: { deltaX in
-                  if model.draggingSegmentId == nil {
-                    model.beginDrag(segment: segment, mode: .resizeStart)
-                  }
-                  model.updateDrag(deltaX: deltaX, stepMinutes: snapMinutes)
-                },
-                onDragRight: { deltaX in
-                  if model.draggingSegmentId == nil {
-                    model.beginDrag(segment: segment, mode: .resizeEnd)
-                  }
-                  model.updateDrag(deltaX: deltaX, stepMinutes: snapMinutes)
-                },
-                onDragEnd: {
-                  if let result = model.endDrag(), result.changed {
-                    onCommitDrag(result.id, result.start, result.end)
+                onDragEnd: { range in
+                  if range != original {
+                    onCommitDrag(segment.id, range.start, range.end)
                   }
                 },
                 onDoubleClick: {
@@ -240,7 +196,7 @@ struct InteractiveTimelineView: View {
                 }
               )
               .offset(x: startX, y: headerHeight + 6)
-              .zIndex(isDraggingThis ? 10 : 1)
+              .zIndex(preview == nil ? 1 : 10)
             }
           }
           .frame(width: totalWidth, height: canvasHeight, alignment: .topLeading)
@@ -266,7 +222,6 @@ struct InteractiveTimelineView: View {
           }
         }
         .onDisappear {
-          model.resetDrag()
           model.hasInitialScroll = false
         }
       }
@@ -278,16 +233,16 @@ struct InteractiveTimelineView: View {
   }
 
   private var isCurrentlyOverlapping: Bool {
-    guard let id = model.draggingSegmentId, model.dragMode != .none else { return false }
-    return isOverlapping(dragId: id, start: model.dragCurrentStart, end: model.dragCurrentEnd)
+    guard let dragPreview else { return false }
+    return isOverlapping(dragId: dragPreview.segmentId, start: dragPreview.range.start, end: dragPreview.range.end)
   }
 
   private func timelineStatusLine() -> String {
-    if let id = model.draggingSegmentId, model.dragMode != .none,
-       let startTod = TimeOfDay.fromTotalMinutes(model.dragCurrentStart),
-       let endTod = TimeOfDay.fromTotalMinutes(model.dragCurrentEnd) {
+    if let dragPreview,
+       let startTod = TimeOfDay.fromTotalMinutes(dragPreview.range.start),
+       let endTod = TimeOfDay.fromTotalMinutes(dragPreview.range.end) {
       let rangeText = "\(startTod.descriptionText)–\(endTod.descriptionText)"
-      if isOverlapping(dragId: id, start: model.dragCurrentStart, end: model.dragCurrentEnd) {
+      if isCurrentlyOverlapping {
         return "⚠ 与其他时段重叠，松手将恢复原时间。\(rangeText)"
       }
       return "正在调整（步进 \(snapMinutes) 分钟）：\(rangeText)"
@@ -307,10 +262,9 @@ private struct TimelineSegmentBlockView: View {
   let displayEnd: Int
   let width: CGFloat
   let isOverlap: Bool
-  let onDragBody: (CGFloat) -> Void
-  let onDragLeft: (CGFloat) -> Void
-  let onDragRight: (CGFloat) -> Void
-  let onDragEnd: () -> Void
+  let dragPreview: GestureState<TimelineDragPreview?>
+  let rangeAfterDrag: (TimelineDragMode, CGFloat) -> TimelineRange
+  let onDragEnd: (TimelineRange) -> Void
   let onDoubleClick: () -> Void
 
   var body: some View {
@@ -327,14 +281,7 @@ private struct TimelineSegmentBlockView: View {
       gripBar(color: borderColor)
         .frame(width: min(12, width * 0.25), height: 54)
         .contentShape(Rectangle())
-        .highPriorityGesture(
-          DragGesture(minimumDistance: 2, coordinateSpace: .named("timelineCanvas"))
-            .onChanged { value in onDragLeft(value.translation.width) }
-            .onEnded { value in
-              onDragLeft(value.translation.width)
-              onDragEnd()
-            }
-        )
+        .highPriorityGesture(dragGesture(.resizeStart, minimumDistance: 2))
 
       // 中间内容与整体移动区
       VStack(alignment: .leading, spacing: 2) {
@@ -353,14 +300,7 @@ private struct TimelineSegmentBlockView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
       .padding(.horizontal, 2)
       .contentShape(Rectangle())
-      .gesture(
-        DragGesture(minimumDistance: 3, coordinateSpace: .named("timelineCanvas"))
-          .onChanged { value in onDragBody(value.translation.width) }
-          .onEnded { value in
-            onDragBody(value.translation.width)
-            onDragEnd()
-          }
-      )
+      .gesture(dragGesture(.move, minimumDistance: 3))
       .onTapGesture(count: 2) {
         onDoubleClick()
       }
@@ -369,14 +309,7 @@ private struct TimelineSegmentBlockView: View {
       gripBar(color: borderColor)
         .frame(width: min(12, width * 0.25), height: 54)
         .contentShape(Rectangle())
-        .highPriorityGesture(
-          DragGesture(minimumDistance: 2, coordinateSpace: .named("timelineCanvas"))
-            .onChanged { value in onDragRight(value.translation.width) }
-            .onEnded { value in
-              onDragRight(value.translation.width)
-              onDragEnd()
-            }
-        )
+        .highPriorityGesture(dragGesture(.resizeEnd, minimumDistance: 2))
     }
     .frame(width: width, height: 54)
     .background(
@@ -403,6 +336,17 @@ private struct TimelineSegmentBlockView: View {
     } else {
       Color.clear
     }
+  }
+
+  private func dragGesture(_ mode: TimelineDragMode, minimumDistance: CGFloat) -> some Gesture {
+    DragGesture(minimumDistance: minimumDistance, coordinateSpace: .named("timelineCanvas"))
+      .updating(dragPreview) { value, preview, _ in
+        let range = rangeAfterDrag(mode, value.translation.width)
+        preview = TimelineDragPreview(segmentId: segment.id, range: range)
+      }
+      .onEnded { value in
+        onDragEnd(rangeAfterDrag(mode, value.translation.width))
+      }
   }
 }
 

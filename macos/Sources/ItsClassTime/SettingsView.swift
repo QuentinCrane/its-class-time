@@ -357,8 +357,10 @@ final class SettingsViewModel: ObservableObject {
     )
   }
 
-  func applyTimelineDragEdit(segmentId: String, startMinute: Int, endMinute: Int) {
-    let permanent = !viewingTodayPlan
+  func applyTimelineDragEdit(segmentId: String, startMinute: Int, endMinute: Int, scope: SaveScope) {
+    let visibleScope: SaveScope = viewingTodayPlan ? .todayOnly : .permanent
+    guard isWindowVisible, selectedSection == .timeline, scope == visibleScope else { return }
+    let permanent = scope == .permanent
     let cfg = Services.shared.config
     var base: [Segment] = permanent
       ? (selectedTemplate(cfg)?.segments ?? [])
@@ -385,7 +387,6 @@ final class SettingsViewModel: ObservableObject {
       return
     }
     var err = ""
-    let scope: SaveScope = permanent ? .permanent : .todayOnly
     guard Services.shared.applyScheduleEdit(sorted, scope: scope, error: &err) else {
       noticeIsError = true
       noticeText = err
@@ -1056,7 +1057,9 @@ private struct ScheduleSettingsPage: View {
               services.updatePresentation(next)
             },
             onCommitDrag: { id, start, end in
-              viewModel.applyTimelineDragEdit(segmentId: id, startMinute: start, endMinute: end)
+              viewModel.applyTimelineDragEdit(
+                segmentId: id, startMinute: start, endMinute: end, scope: permanent ? .permanent : .todayOnly
+              )
             },
             onEditSegment: { viewModel.openEditor(segment: $0, defaultPermanent: permanent) },
             onCreateAtMinute: { viewModel.openNewEditorAt(minute: $0, defaultPermanent: permanent) },
