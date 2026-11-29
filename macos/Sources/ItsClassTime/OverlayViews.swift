@@ -44,14 +44,8 @@ enum WidgetPalette {
     return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
   }
   static func kindColor(_ kind: SegmentKind) -> Color {
-    switch kind {
-    case .focus:
-      return Color.accentColor
-    case .shortBreak, .longBreak:
-      return Color(nsColor: NSColor(calibratedRed: 0.247, green: 0.655, blue: 0.588, alpha: 1.0))
-    case .lunch:
-      return Color(nsColor: NSColor(calibratedRed: 0.878, green: 0.643, blue: 0.345, alpha: 1.0))
-    }
+    if kind == .focus { return .accentColor }
+    return Color(nsColor: kindNSColor(kind, colors: WidgetColors()))
   }
 
   static func kindNSColor(_ kind: SegmentKind, colors: WidgetColors) -> NSColor {
@@ -62,9 +56,9 @@ enum WidgetPalette {
     case .focus:
       return NSColor.controlAccentColor
     case .shortBreak, .longBreak:
-      return NSColor(calibratedRed: 0.247, green: 0.655, blue: 0.588, alpha: 1.0)
+      return NSColor(srgbRed: 63 / 255, green: 167 / 255, blue: 150 / 255, alpha: 1)
     case .lunch:
-      return NSColor(calibratedRed: 0.878, green: 0.643, blue: 0.345, alpha: 1.0)
+      return NSColor(srgbRed: 224 / 255, green: 164 / 255, blue: 88 / 255, alpha: 1)
     }
   }
 }
@@ -823,27 +817,25 @@ struct ScreenEdgePerimeterView: View {
   var isPreview = false
   var animatesHighlight = true
   var highlightEpoch: TimeInterval = 0
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let style = presentation.style
     let highContrast = contrast == .increased
-    let colors = highContrast ? WidgetColors() : style.colors
+    let palette = ScreenEdgePalette(colors: style.colors, highContrast: highContrast, colorScheme: colorScheme)
     let schedule = presentation.scope == .allDay && style.screenEdgeColors == .schedule
       ? buildScreenEdgeRuns(segments: segments, now: now) : []
-    let stops = style.screenEdgeGradient && !highContrast
-      ? WidgetPalette.screenEdgeColorStops(runs: schedule, colors: colors) : []
+    let stops = style.screenEdgeGradient && !highContrast ? palette.stops(runs: schedule) : []
     let current = evaluate(segments, now: now).current?.kind ?? .focus
-    let track = WidgetPalette.color(fromHex: colors[.trackColor]) ?? Color.primary.opacity(0.26)
-    let accent = WidgetPalette.configuredColor(current, colors: colors, highContrast: highContrast)
+    let track = palette.track.swiftUIColor
+    let accent = palette.color(kind: current, elapsed: true).swiftUIColor
     let showsHighlight = EdgeProgressHighlight.isVisible(enabled: style.screenEdgeHighlight,
       highContrast: highContrast, hasPlan: !segments.isEmpty, progress: progress)
 
     func runColor(_ kind: SegmentKind?, _ elapsed: Bool) -> Color {
-      guard let kind else { return track.opacity(elapsed ? 0.95 : 0.6) }
-      return WidgetPalette.configuredColor(kind, colors: colors, highContrast: highContrast)
-        .opacity(elapsed ? 1 : 0.44)
+      palette.color(kind: kind, elapsed: elapsed).swiftUIColor
     }
 
     func tint(at position: Double) -> Color {
@@ -865,13 +857,14 @@ struct ScreenEdgePerimeterView: View {
 
         func draw(_ context: GraphicsContext) {
           if schedule.isEmpty {
-            rail.fill(context, color: track)
-            let completed = [ScreenEdgeRun(begin: 0, end: progress, kind: current, elapsed: true)]
-            rail.fill(context, runs: completed) { _, _ in accent }
-          } else if !stops.isEmpty {
-            rail.fill(context, stops: stops)
+            let runs = [
+              ScreenEdgeRun(begin: 0, end: progress, kind: current, elapsed: true),
+              ScreenEdgeRun(begin: progress, end: 1, kind: nil, elapsed: false),
+            ]
+            rail.fill(context, runs: runs) { _, elapsed in elapsed ? accent : track }
           } else {
             rail.fill(context, runs: schedule, color: runColor)
+            rail.fillTransitions(context, stops: stops)
           }
 
           if showsHighlight {
@@ -947,10 +940,6 @@ private struct BorderRail {
     return BorderRail(frame: frame.insetBy(dx: inset, dy: inset), thickness: (end - start) * thickness).path
   }
 
-  func fill(_ context: GraphicsContext, color: Color) {
-    context.fill(path, with: .color(color))
-  }
-
   func fill(_ context: GraphicsContext, runs: [ScreenEdgeRun], color: (SegmentKind?, Bool) -> Color) {
     for piece in projectScreenEdgeRuns(runs, lengths: lengths) {
       guard piece.end > piece.begin else { continue }
@@ -959,26 +948,29 @@ private struct BorderRail {
     }
   }
 
-  func fill(_ context: GraphicsContext, stops: [ScreenEdgeColorStop]) {
+  func fillTransitions(_ context: GraphicsContext, stops: [ScreenEdgeColorStop]) {
+    guard stops.count > 2 else { return }
     let perimeter = lengths.reduce(0, +)
+    var blended = context
+    // 渐变替换交界处的原色和透明度，使其余像素与纯色模式一致。
+    blended.blendMode = .copy
     var distance = 0.0
     for (side, length) in lengths.enumerated() {
       defer { distance += length }
-      guard length > 0 else { continue }
-      let begin = distance / perimeter
-      let end = (distance + length) / perimeter
-      let inner = stops.filter { $0.position > begin && $0.position < end }
-      let gradient = [
-        Gradient.Stop(color: WidgetPalette.screenEdgeColorAt(stops: stops, position: begin), location: 0),
-      ] + inner.map {
-        Gradient.Stop(color: $0.rgba.swiftUIColor, location: ($0.position - begin) / (end - begin))
-      } + [
-        Gradient.Stop(color: WidgetPalette.screenEdgeColorAt(stops: stops, position: end), location: 1),
-      ]
-      context.fill(Path(rects[side]), with: .linearGradient(
-        Gradient(stops: gradient), startPoint: point(side: side, distance: 0),
-        endPoint: point(side: side, distance: length)
-      ))
+      for index in stride(from: 1, to: stops.count - 1, by: 2) {
+        let before = stops[index], after = stops[index + 1]
+        let transitionStart = before.position * perimeter - distance
+        let transitionEnd = after.position * perimeter - distance
+        let begin = max(0, transitionStart)
+        let end = min(length, transitionEnd)
+        guard end > begin else { continue }
+        let area = portion(side: side, along: begin...end)
+        blended.fill(Path(area), with: .linearGradient(
+          Gradient(colors: [before.rgba.swiftUIColor, after.rgba.swiftUIColor]),
+          startPoint: point(side: side, distance: transitionStart),
+          endPoint: point(side: side, distance: transitionEnd)
+        ))
+      }
     }
   }
 

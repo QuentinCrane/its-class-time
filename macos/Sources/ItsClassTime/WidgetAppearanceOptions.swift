@@ -291,7 +291,7 @@ private extension WidgetColors.Field {
     case .restColor, .longRestColor: return WidgetPalette.kindColor(.shortBreak)
     case .lunchColor: return WidgetPalette.kindColor(.lunch)
     case .barBackground, .ringBackground: return Color(nsColor: .windowBackgroundColor)
-    case .trackColor: return Color(nsColor: .secondaryLabelColor)
+    case .trackColor: return ScreenEdgePalette.defaultTrack.swiftUIColor
     case .inkColor: return .primary
     }
   }

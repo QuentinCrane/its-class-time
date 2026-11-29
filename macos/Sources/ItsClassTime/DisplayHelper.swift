@@ -137,6 +137,61 @@ struct ScreenEdgeColorStop {
   var rgba: RGBAColor
 }
 
+struct ScreenEdgePalette {
+  static let defaultTrack = RGBAColor(r: 100.0 / 255, g: 117.0 / 255, b: 137.0 / 255, a: 172.0 / 255)
+
+  let track: RGBAColor
+  private let stageColors: [SegmentKind: RGBAColor]
+
+  @MainActor
+  init(colors: WidgetColors, highContrast: Bool, colorScheme: ColorScheme) {
+    let dark = colorScheme == .dark
+    let appearanceName: NSAppearance.Name = highContrast
+      ? (dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
+      : (dark ? .darkAqua : .aqua)
+    let appearance = NSAppearance(named: appearanceName)
+
+    func resolved(_ color: NSColor) -> RGBAColor {
+      var rgb: NSColor?
+      if let appearance {
+        appearance.performAsCurrentDrawingAppearance { rgb = color.usingColorSpace(.sRGB) }
+      } else {
+        rgb = color.usingColorSpace(.sRGB)
+      }
+      let value = rgb ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+      return RGBAColor(r: value.redComponent, g: value.greenComponent, b: value.blueComponent, a: 1)
+    }
+
+    let foreground = highContrast ? resolved(.labelColor) : nil
+    if var ink = foreground {
+      ink.a = 110.0 / 255
+      track = ink
+    } else if let custom = WidgetPalette.nsColor(fromHex: colors[.trackColor]) {
+      track = resolved(custom)
+    } else {
+      track = Self.defaultTrack
+    }
+
+    stageColors = Dictionary(uniqueKeysWithValues: SegmentKind.allCases.map { kind in
+      (kind, foreground ?? resolved(WidgetPalette.kindNSColor(kind, colors: colors)))
+    })
+  }
+
+  func color(kind: SegmentKind?, elapsed: Bool) -> RGBAColor {
+    var color = kind.flatMap { stageColors[$0] } ?? track
+    if !elapsed {
+      color.a = kind == nil ? floor(track.a * 255 / 2) / 255 : 112.0 / 255
+    }
+    return color
+  }
+
+  func stops(runs: [ScreenEdgeRun]) -> [ScreenEdgeColorStop] {
+    buildScreenEdgeBlendStops(runs).map { stop in
+      ScreenEdgeColorStop(position: stop.position, rgba: color(kind: stop.kind, elapsed: stop.elapsed))
+    }
+  }
+}
+
 extension WidgetPalette {
   static func parseHexRGB(_ hex: String) -> (r: Int, g: Int, b: Int)? {
     guard isValidHexColor(hex) else { return nil }
@@ -200,56 +255,6 @@ extension WidgetPalette {
       resolved = c
     }
     return hexString(from: resolved)
-  }
-
-  @MainActor
-  static func kindRGBA(_ kind: SegmentKind, colors: WidgetColors) -> RGBAColor {
-    var resolved = NSColor(srgbRed: 0.31, green: 0.42, blue: 0.93, alpha: 1.0)
-    let source = kindNSColor(kind, colors: colors)
-    if let app = NSApp {
-      app.effectiveAppearance.performAsCurrentDrawingAppearance {
-        if let c = source.usingColorSpace(.sRGB) {
-          resolved = c
-        }
-      }
-    } else if let c = source.usingColorSpace(.sRGB) {
-      resolved = c
-    }
-    return RGBAColor(
-      r: Double(resolved.redComponent),
-      g: Double(resolved.greenComponent),
-      b: Double(resolved.blueComponent),
-      a: 1.0
-    )
-  }
-
-  @MainActor
-  static func screenEdgeRunRGBA(kind: SegmentKind?, elapsed: Bool, colors: WidgetColors) -> RGBAColor {
-    guard let kind else {
-      if let rgb = parseHexRGB(colors[.trackColor]) {
-        return RGBAColor(r: Double(rgb.r) / 255, g: Double(rgb.g) / 255, b: Double(rgb.b) / 255,
-                         a: elapsed ? 1 : 0.46)
-      }
-      return RGBAColor(
-        r: 100.0 / 255.0,
-        g: 117.0 / 255.0,
-        b: 137.0 / 255.0,
-        a: elapsed ? (172.0 / 255.0) : (80.0 / 255.0)
-      )
-    }
-    var base = kindRGBA(kind, colors: colors)
-    base.a = elapsed ? 1.0 : (112.0 / 255.0)
-    return base
-  }
-
-  @MainActor
-  static func screenEdgeColorStops(runs: [ScreenEdgeRun], colors: WidgetColors) -> [ScreenEdgeColorStop] {
-    buildScreenEdgeBlendStops(runs).map { stop in
-      ScreenEdgeColorStop(
-        position: stop.position,
-        rgba: screenEdgeRunRGBA(kind: stop.kind, elapsed: stop.elapsed, colors: colors)
-      )
-    }
   }
 
   static func screenEdgeColorAt(stops: [ScreenEdgeColorStop], position: Double) -> Color {
