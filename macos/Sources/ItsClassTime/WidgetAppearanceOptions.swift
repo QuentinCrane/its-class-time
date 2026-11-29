@@ -23,6 +23,8 @@ final class OutfitNameDraft: ObservableObject, Identifiable {
 struct WidgetAppearanceOptions: View {
   @ObservedObject var viewModel: SettingsViewModel
   @ObservedObject private var services = Services.shared
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     let presentation = viewModel.effectivePreviewPresentation
@@ -171,57 +173,115 @@ struct WidgetAppearanceOptions: View {
   }
 
   private func paletteOptions(_ colors: WidgetColors) -> some View {
-    SettingsCard {
-      VStack(alignment: .leading, spacing: 10) {
-        Text("组件皮肤").font(.headline)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 8)], alignment: .leading) {
-          ForEach(WidgetPresets.skins) { skin in
-            galleryButton(skin.name, selected: skin.colors == colors, action: {
-              viewModel.editWidgetStyle { $0.colors = skin.colors }
-            }) {
-              HStack(spacing: 5) {
-                ForEach([WidgetColors.Field.focusColor, .restColor, .longRestColor, .lunchColor],
-                        id: \.self) { field in
-                  Circle()
-                    .fill(WidgetPalette.color(fromHex: skin.colors[field]) ?? field.defaultColor)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
+    let highContrast = contrast == .increased
+    let activeSkin = WidgetPresets.skins.first { $0.colors == colors }
+    let summary = highContrast ? "macOS 增强对比度已启用，组件使用系统颜色。"
+      : activeSkin.map { "当前使用 \($0.name)" } ?? "当前使用自定义配色"
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+    let edgePalette = ScreenEdgePalette(colors: colors, highContrast: highContrast, colorScheme: colorScheme)
+    let selected = viewModel.selectedWidgetColor
+    return VStack(alignment: .leading, spacing: 12) {
+      SettingsCard {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("组件皮肤").font(.headline)
+          Text(summary).font(.callout).foregroundStyle(.secondary)
+          LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(WidgetPresets.skins) { skin in
+              galleryButton(skin.name, selected: skin.id == activeSkin?.id, action: {
+                viewModel.editWidgetStyle { $0.colors = skin.colors }
+              }) {
+                HStack(spacing: 3) {
+                  ForEach(SegmentKind.allCases, id: \.self) { kind in
+                    colorSwatch(WidgetPalette.configuredColor(kind, colors: skin.colors, highContrast: highContrast),
+                                width: 15)
+                  }
                 }
               }
             }
           }
         }
-        Divider()
-        Text("自定义颜色").font(.headline)
-        ForEach(WidgetColors.Field.allCases, id: \.self) { field in
-          let hex = Binding(
-            get: { viewModel.effectivePreviewPresentation.style.colors[field] },
-            set: { value in viewModel.editWidgetStyle(debounce: true) { $0.colors[field] = value } }
-          )
-          HStack {
-            ColorPicker(field.title, selection: Binding(
-              get: {
-                let colors = viewModel.effectivePreviewPresentation.style.colors
-                let value = field == .longRestColor
-                  ? WidgetPalette.kindHex(.longBreak, colors: colors) : colors[field]
-                return WidgetPalette.color(fromHex: value) ?? field.defaultColor
-              },
-              set: { color in
-                let value = WidgetPalette.hexString(from: color)
-                guard !value.isEmpty else { return }
-                hex.wrappedValue = value
+      }
+      SettingsCard {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("逐项配色").font(.headline)
+          LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(WidgetColors.Field.allCases, id: \.self) { field in
+              galleryButton(field.title, selected: field == selected, action: {
+                viewModel.selectedWidgetColor = field
+              }) {
+                colorSwatch(field.swatchColor(colors, edgePalette: edgePalette, highContrast: highContrast), width: 26)
+                  .frame(maxWidth: .infinity)
+                  .overlay(alignment: .trailing) {
+                    if field == selected {
+                      Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                    }
+                  }
               }
-            ), supportsOpacity: false)
-            Spacer()
-            WidgetHexColorInput(title: field.title, value: hex)
-              .frame(width: 96)
-            Button("恢复默认") { viewModel.editWidgetStyle { $0.colors[field] = "" } }
-              .disabled(colors[field].isEmpty)
-              .accessibilityLabel("恢复\(field.title)默认颜色")
+            }
           }
+          .accessibilityElement(children: .contain)
+          .accessibilityLabel("选择要调整的颜色")
+          selectedColorEditor(selected, colors: colors, edgePalette: edgePalette, highContrast: highContrast)
         }
       }
     }
+  }
+
+  private func colorSwatch(_ color: Color, width: CGFloat) -> some View {
+    RoundedRectangle(cornerRadius: 4)
+      .fill(color)
+      .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.22)) }
+      .frame(width: width, height: 17)
+      .accessibilityHidden(true)
+  }
+
+  private func selectedColorEditor(
+    _ field: WidgetColors.Field, colors: WidgetColors, edgePalette: ScreenEdgePalette, highContrast: Bool
+  ) -> some View {
+    let inherited = colors[field].isEmpty
+    let effective = field.swatchColor(colors, edgePalette: edgePalette, highContrast: highContrast)
+    let appearance = WidgetPalette.appearance(colorScheme, highContrast: highContrast)
+    let value = inherited ? WidgetPalette.hexString(from: effective, appearance: appearance) : colors[field]
+    let hex = Binding(
+      get: { viewModel.effectivePreviewPresentation.style.colors[field] },
+      set: { editColor($0, field: field, debounce: true) }
+    )
+    let picker = Binding(
+      get: { WidgetPalette.color(fromHex: hex.wrappedValue) ?? effective },
+      set: { color in
+        let value = WidgetPalette.hexString(from: color)
+        if !value.isEmpty { hex.wrappedValue = value }
+      }
+    )
+    let adjustedInk = field == .inkColor && !highContrast && WidgetPalette.color(fromHex: colors[field]).map { ink in
+      [.barBackground, .ringBackground].contains { WidgetPalette.ink(colors, background: $0) != ink }
+    } == true
+    let summary = field.title + (inherited ? " · 默认 #" : " · #") + value
+      + (adjustedInk ? " · 对比度较低时自动换用可读文字" : "")
+
+    return VStack(alignment: .leading, spacing: 8) {
+      Text(summary).font(.callout).foregroundStyle(.secondary)
+      HStack {
+        ColorPicker("打开取色器", selection: picker, supportsOpacity: false)
+          .accessibilityLabel("\(field.title)取色器")
+        WidgetHexColorInput(title: field.title, value: hex)
+          .frame(width: 96)
+          .id(field)
+        Spacer()
+        Button("恢复所选颜色默认值") { editColor("", field: field, debounce: false) }
+          .disabled(inherited)
+          .accessibilityLabel("恢复\(field.title)默认颜色")
+      }
+    }
+  }
+
+  private func editColor(_ hex: String, field: WidgetColors.Field, debounce: Bool) {
+    guard viewModel.selectedSection == .appearance, viewModel.appearanceSection == .palette,
+          viewModel.selectedWidgetColor == field else { return }
+    viewModel.editWidgetStyle(debounce: debounce) { $0.colors[field] = hex }
   }
 
   private func outfitOptions(_ saved: [WidgetOutfit], current: PresentationSettings) -> some View {
@@ -341,14 +401,18 @@ private extension WidgetColors.Field {
     }
   }
 
-  var defaultColor: Color {
+  func swatchColor(_ colors: WidgetColors, edgePalette: ScreenEdgePalette, highContrast: Bool) -> Color {
     switch self {
-    case .focusColor: return WidgetPalette.kindColor(.focus)
-    case .restColor, .longRestColor: return WidgetPalette.kindColor(.shortBreak)
-    case .lunchColor: return WidgetPalette.kindColor(.lunch)
-    case .barBackground, .ringBackground: return Color(nsColor: .windowBackgroundColor)
-    case .trackColor: return ScreenEdgePalette.defaultTrack.swiftUIColor
-    case .inkColor: return .primary
+    case .focusColor: return edgePalette.color(kind: .focus, elapsed: true).swiftUIColor
+    case .restColor: return edgePalette.color(kind: .shortBreak, elapsed: true).swiftUIColor
+    case .longRestColor: return edgePalette.color(kind: .longBreak, elapsed: true).swiftUIColor
+    case .lunchColor: return edgePalette.color(kind: .lunch, elapsed: true).swiftUIColor
+    case .barBackground, .ringBackground:
+      let override = highContrast ? nil : WidgetPalette.color(fromHex: colors[self])
+      return override ?? Color(nsColor: .windowBackgroundColor)
+    case .trackColor: return edgePalette.track.swiftUIColor
+    case .inkColor:
+      return WidgetPalette.ink(highContrast ? WidgetColors() : colors, background: .ringBackground)
     }
   }
 }

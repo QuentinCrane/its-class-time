@@ -145,11 +145,7 @@ struct ScreenEdgePalette {
 
   @MainActor
   init(colors: WidgetColors, highContrast: Bool, colorScheme: ColorScheme) {
-    let dark = colorScheme == .dark
-    let appearanceName: NSAppearance.Name = highContrast
-      ? (dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
-      : (dark ? .darkAqua : .aqua)
-    let appearance = NSAppearance(named: appearanceName)
+    let appearance = WidgetPalette.appearance(colorScheme, highContrast: highContrast)
 
     func resolved(_ color: NSColor) -> RGBAColor {
       var rgb: NSColor?
@@ -193,6 +189,15 @@ struct ScreenEdgePalette {
 }
 
 extension WidgetPalette {
+  @MainActor
+  static func appearance(_ colorScheme: ColorScheme, highContrast: Bool) -> NSAppearance? {
+    let dark = colorScheme == .dark
+    let name: NSAppearance.Name = highContrast
+      ? (dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
+      : (dark ? .darkAqua : .aqua)
+    return NSAppearance(named: name)
+  }
+
   static func parseHexRGB(_ hex: String) -> (r: Int, g: Int, b: Int)? {
     guard isValidHexColor(hex) else { return nil }
     let bytes = Array(hex.utf8)
@@ -229,13 +234,15 @@ extension WidgetPalette {
     )
   }
 
-  static func hexString(from color: Color) -> String {
-    let ns = NSColor(color)
-    return hexString(from: ns)
+  static func hexString(from color: Color, appearance: NSAppearance? = nil) -> String {
+    guard let appearance else { return hexString(from: NSColor(color)) }
+    var hex = ""
+    appearance.performAsCurrentDrawingAppearance { hex = hexString(from: NSColor(color)) }
+    return hex
   }
 
   static func hexString(from nsColor: NSColor) -> String {
-    let converted = nsColor.usingColorSpace(.sRGB) ?? nsColor
+    guard let converted = nsColor.usingColorSpace(.sRGB) else { return "" }
     let r = Int((max(0, min(1, converted.redComponent)) * 255.0).rounded())
     let g = Int((max(0, min(1, converted.greenComponent)) * 255.0).rounded())
     let b = Int((max(0, min(1, converted.blueComponent)) * 255.0).rounded())

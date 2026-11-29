@@ -120,6 +120,7 @@ final class SettingsViewModel: ObservableObject {
     didSet { syncPreviewTimer() }
   }
   @Published var appearanceSection: WidgetAppearanceSection = .shape
+  @Published var selectedWidgetColor: WidgetColors.Field = .focusColor
   @Published private var pendingWidgetStyle: WidgetStyle?
   @Published var selectedOutfitName = ""
   @Published var outfitNameDraft: OutfitNameDraft?
