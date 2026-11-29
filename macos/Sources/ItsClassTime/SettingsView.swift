@@ -96,7 +96,7 @@ final class SettingsViewModel: ObservableObject {
   @Published var noticeIsError: Bool = false
   @Published var activeEditor: SegmentEditorViewModel?
   @Published var addTemplateSheet: AddTemplateViewModel?
-  @Published var showRestoreConfirm: Bool = false
+  @Published var restoreConfirmation: Schedule?
   @Published var previewHovered: Bool = false
   @Published var testFeedback: String = "尚未发送测试通知。"
   @Published var visualFeedback = ""
@@ -312,6 +312,31 @@ final class SettingsViewModel: ObservableObject {
   }
 
   // —— 弹窗与编辑器入口 ——
+
+  func requestPresetRestore(_ displayed: Schedule) {
+    let services = Services.shared
+    guard selectedTemplate(services.config) == displayed else {
+      noticeIsError = true
+      noticeText = Services.stalePresetRestoreMessage
+      return
+    }
+    commitTemplateName()
+    restoreConfirmation = findTemplate(services.config, id: displayed.id)
+  }
+
+  func performPresetRestore(_ template: Schedule) {
+    var error = ""
+    guard Services.shared.restorePreset(matching: template, error: &error) else {
+      noticeIsError = true
+      noticeText = error
+      return
+    }
+    templateRenameWorkItem?.cancel()
+    templateRenameWorkItem = nil
+    syncDraftsFromConfig()
+    noticeIsError = false
+    noticeText = "模板已恢复为随包预设。"
+  }
 
   func openAddTemplate() {
     commitTemplateName()
@@ -1185,6 +1210,7 @@ private struct ScheduleSettingsPage: View {
           }
         }
       case .templates:
+        let restorableTemplate = ["high-school", "university"].contains(cfg.selectedTemplateId) ? template : nil
         SettingsCard {
           VStack(alignment: .leading, spacing: 10) {
             TextField("模板名称", text: Binding(
@@ -1196,8 +1222,11 @@ private struct ScheduleSettingsPage: View {
             HStack {
               Button("新增模板") { viewModel.openAddTemplate() }
                 .adaptiveGlassButton(prominent: true)
-              Button("恢复默认…") { viewModel.showRestoreConfirm = true }
-                .disabled(!["high-school", "university"].contains(cfg.selectedTemplateId))
+              Button("恢复默认…") {
+                if let restorableTemplate { viewModel.requestPresetRestore(restorableTemplate) }
+              }
+              .disabled(restorableTemplate == nil)
+              .help("仅内置高中和大学模板可恢复预设")
             }
           }
         }
@@ -1207,21 +1236,16 @@ private struct ScheduleSettingsPage: View {
     }
     .onAppear { viewModel.syncDraftsFromConfig() }
     .sheet(item: $viewModel.addTemplateSheet) { AddTemplateSheet(model: $0) }
-    .alert("恢复默认作息", isPresented: $viewModel.showRestoreConfirm) {
+    .alert("恢复默认作息", isPresented: Binding(
+      get: { viewModel.restoreConfirmation != nil },
+      set: { if !$0 { viewModel.restoreConfirmation = nil } }
+    ), presenting: viewModel.restoreConfirmation) { template in
       Button("取消", role: .cancel) {}
       Button("恢复默认", role: .destructive) {
-        viewModel.commitTemplateName()
-        var error = ""
-        if services.restorePreset(error: &error) {
-          viewModel.syncDraftsFromConfig()
-          viewModel.noticeIsError = false
-          viewModel.noticeText = "模板已恢复为随包预设。"
-        } else {
-          showError(error)
-        }
+        viewModel.performPresetRestore(template)
       }
-    } message: {
-      Text("将常规模板恢复为随包预设，保留今天的临时调整。")
+    } message: { template in
+      Text("「\(template.name)」的名称、重复星期和自定义时段会恢复为随包预设。今天的临时调整会保留。")
     }
   }
 

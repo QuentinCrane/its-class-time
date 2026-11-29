@@ -66,6 +66,7 @@ final class Services: ObservableObject, @unchecked Sendable {
   static let staleDeleteTargetMessage = "删除目标已变更，请重新确认。"
   static let staleEditorTargetMessage = "编辑目标已变更，请重新打开时段编辑器。"
   static let staleEditorPreviewMessage = "作息计划已变更，请核对预览后重新保存。"
+  static let stalePresetRestoreMessage = "恢复默认的模板已变更，请重新确认。"
 
   enum ChangeKind {
     case all
@@ -582,19 +583,18 @@ final class Services: ObservableObject, @unchecked Sendable {
   }
 
   @discardableResult
-  func restorePreset(error: inout String) -> Bool {
+  func restorePreset(matching template: Schedule, error: inout String) -> Bool {
     error = ""
     let presets = loadBundledPresets()
     lock.lock()
-    guard let idx = configStorage.templates.firstIndex(
-      where: { $0.id == configStorage.selectedTemplateId }
-    ) else {
+    guard configStorage.selectedTemplateId == template.id,
+          let idx = configStorage.templates.firstIndex(where: { $0.id == template.id }),
+          configStorage.templates[idx] == template else {
       lock.unlock()
-      error = "当前模板不存在"
+      error = Self.stalePresetRestoreMessage
       return false
     }
-    let targetId = configStorage.selectedTemplateId
-    guard let match = presets.first(where: { $0.id == targetId }) else {
+    guard let match = presets.first(where: { $0.id == template.id }) else {
       lock.unlock()
       error = "这是自定义模板，没有可恢复的随包预设"
       return false
