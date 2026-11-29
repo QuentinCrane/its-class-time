@@ -393,6 +393,26 @@ final class Services: ObservableObject, @unchecked Sendable {
     return saved
   }
 
+  func removeWidgetOutfit(matching outfit: WidgetOutfit, error: inout String) -> Bool {
+    error = ""
+    lock.lock()
+    guard let index = configStorage.widgetOutfits.firstIndex(of: outfit) else {
+      lock.unlock()
+      error = Self.staleDeleteTargetMessage
+      return false
+    }
+    var next = configStorage
+    next.widgetOutfits.remove(at: index)
+    let saved = commitConfigLocked(next)
+    lock.unlock()
+    guard saved else {
+      error = "删除失败。请检查配置文件夹后重试。"
+      return false
+    }
+    reportSettingsWrite(true, kind: .snapshot)
+    return true
+  }
+
   private func reportSettingsWrite(_ saved: Bool, kind: ChangeKind) {
     DispatchQueue.main.async {
       self.settingsWriteError = saved ? "" : "无法保存设置，请检查配置文件夹的写入权限。"

@@ -103,6 +103,16 @@ final class SettingsViewModel: ObservableObject {
     }
   }
 
+  struct OutfitRemovalConfirmation {
+    let id = UUID()
+    let outfit: WidgetOutfit
+  }
+
+  struct OutfitRemovalNotice {
+    let message: String
+    let isError: Bool
+  }
+
   @Published var selectedSection: SettingsSection? = .schedule {
     didSet {
       syncPreviewTimer()
@@ -139,7 +149,8 @@ final class SettingsViewModel: ObservableObject {
   @Published private var pendingWidgetStyle: WidgetStyle?
   @Published var selectedOutfitName = ""
   @Published var outfitNameDraft: OutfitNameDraft?
-  @Published var confirmRemoveOutfit = false
+  @Published var outfitRemovalConfirmation: OutfitRemovalConfirmation?
+  @Published private(set) var outfitRemovalNotice: OutfitRemovalNotice?
   private var widgetStyleWorkItem: DispatchWorkItem?
   @Published private(set) var isWindowVisible: Bool = false
   private var previewTimer: Timer?
@@ -345,13 +356,32 @@ final class SettingsViewModel: ObservableObject {
       return
     }
     selectedOutfitName = name
+    outfitRemovalNotice = nil
     outfitNameDraft = nil
   }
 
-  func removeSelectedOutfit() {
+  func requestOutfitRemoval(_ outfit: WidgetOutfit) {
+    guard outfitRemovalConfirmation == nil else { return }
+    guard Services.shared.config.widgetOutfits.contains(outfit) else {
+      outfitRemovalNotice = OutfitRemovalNotice(message: Services.staleDeleteTargetMessage, isError: true)
+      return
+    }
+    outfitRemovalNotice = nil
+    outfitRemovalConfirmation = OutfitRemovalConfirmation(outfit: outfit)
+  }
+
+  func removeOutfit(_ confirmation: OutfitRemovalConfirmation) {
+    guard outfitRemovalConfirmation?.id == confirmation.id else { return }
+    outfitRemovalConfirmation = nil
+
     let services = Services.shared
-    let outfits = services.config.widgetOutfits.filter { $0.name != selectedOutfitName }
-    if services.updateWidgetOutfits(outfits) { selectedOutfitName = "" }
+    var error = ""
+    if services.removeWidgetOutfit(matching: confirmation.outfit, error: &error) {
+      selectedOutfitName = services.config.widgetOutfits.first?.name ?? ""
+      outfitRemovalNotice = OutfitRemovalNotice(message: "套装已删除。", isError: false)
+    } else {
+      outfitRemovalNotice = OutfitRemovalNotice(message: error, isError: true)
+    }
   }
 
   func flushPendingCommits() {

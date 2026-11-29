@@ -55,11 +55,15 @@ struct WidgetAppearanceOptions: View {
       OutfitNameSheet(draft: draft, onSave: { viewModel.saveOutfit(draft) },
                       onCancel: { viewModel.outfitNameDraft = nil })
     }
-    .alert("删除套装", isPresented: $viewModel.confirmRemoveOutfit) {
+    .alert("删除套装", isPresented: Binding(
+      get: { viewModel.outfitRemovalConfirmation != nil },
+      set: { if !$0 { viewModel.outfitRemovalConfirmation = nil } }
+    ), presenting: viewModel.outfitRemovalConfirmation) { confirmation in
       Button("取消", role: .cancel) {}
-      Button("删除", role: .destructive) { viewModel.removeSelectedOutfit() }
-    } message: {
-      Text("删除「\(viewModel.selectedOutfitName)」？当前组件外观会保留。")
+        .keyboardShortcut(.defaultAction)
+      Button("删除", role: .destructive) { viewModel.removeOutfit(confirmation) }
+    } message: { confirmation in
+      Text("删除「\(confirmation.outfit.name)」？当前组件外观会保留。")
     }
   }
 
@@ -335,13 +339,21 @@ struct WidgetAppearanceOptions: View {
               Button("应用套装") { viewModel.applyOutfit(selected) }
               Button("重命名") { viewModel.outfitNameDraft = OutfitNameDraft(operation: .rename(selected.name)) }
               Button("删除", role: .destructive) {
-                viewModel.selectedOutfitName = selected.name
-                viewModel.confirmRemoveOutfit = true
+                viewModel.requestOutfitRemoval(selected)
               }
             }
+          } else {
+            Text("还没有保存的套装")
+              .font(.callout)
+              .foregroundStyle(.secondary)
           }
           Button("保存当前套装", action: viewModel.beginSavingCurrentOutfit)
             .disabled(saved.count >= WidgetOutfit.maxSaved)
+          if let notice = viewModel.outfitRemovalNotice {
+            Label(notice.message, systemImage: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+              .font(.callout)
+              .foregroundStyle(notice.isError ? Color.orange : Color.secondary)
+          }
         }
       }
     }
