@@ -51,7 +51,10 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
 
   @Published private(set) var permission: Permission = .checking
   private var onActivate: (() -> Void)?
-  private var authorizationTask: Task<Void, Never>?
+  private var authorizationRequest: Task<Void, Error>?
+  private var settingsReadID: UInt64 = 0
+  private var appliedSettingsReadID: UInt64 = 0
+  private var allowsVisualAlert = false
 
   private var center: UNUserNotificationCenter? {
     guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
@@ -67,22 +70,16 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
   }
 
   func refreshAuthorizationStatus(requestIfNeeded: Bool = false) {
-    // An in-flight permission request may be showing the system prompt.
-    if !requestIfNeeded && authorizationTask != nil { return }
-    authorizationTask?.cancel()
-    authorizationTask = Task {
-      defer { if !Task.isCancelled { authorizationTask = nil } }
+    Task {
       guard let center else {
         permission = .unavailable
         return
       }
-      var current = await authorization(in: center)
-      guard !Task.isCancelled else { return }
-      if current == .notDetermined && requestIfNeeded {
-        _ = try? await center.requestAuthorization(options: [.alert, .sound])
-        current = await authorization(in: center)
+      if requestIfNeeded {
+        try? await requestAuthorizationIfNeeded(using: center)
+      } else {
+        await readSettings(using: center)
       }
-      if !Task.isCancelled { permission = current }
     }
   }
 
@@ -93,15 +90,14 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
   ) {
     guard let center else { return }
     Task {
-      let settings = await center.notificationSettings()
-      let current = Permission(settings.authorizationStatus)
-      permission = current
-      guard current.allowsDelivery, isCurrent(),
+      await readSettings(using: center)
+      guard permission.allowsDelivery, isCurrent(),
             let message = Self.compose(events: events, settings: Services.shared.config.notifications)
       else { return }
+      let shouldShowVisualAlert = allowsVisualAlert
       do {
         try await deliver(title: message.title, body: message.body, using: center)
-        if current == .authorized, settings.alertSetting == .enabled, isCurrent() {
+        if shouldShowVisualAlert, allowsVisualAlert, isCurrent() {
           onDelivered(message)
         }
       } catch {
@@ -114,17 +110,12 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
     guard let center else {
       return "发送失败：请运行打包后的 ItsClassTime.app。"
     }
-    var current = await authorization(in: center)
-    if current == .notDetermined {
-      do {
-        _ = try await center.requestAuthorization(options: [.alert, .sound])
-      } catch {
-        return "无法请求通知权限：\(error.localizedDescription)"
-      }
-      current = await authorization(in: center)
+    do {
+      try await requestAuthorizationIfNeeded(using: center)
+    } catch {
+      return "无法请求通知权限：\(error.localizedDescription)"
     }
-    permission = current
-    guard current.allowsDelivery else {
+    guard permission.allowsDelivery else {
       return "未获得系统通知权限，请在「系统设置 → 通知」中允许 It's Class Time!。"
     }
     do {
@@ -141,8 +132,31 @@ final class NotificationService: NSObject, ObservableObject, UNUserNotificationC
     }
   }
 
-  private func authorization(in center: UNUserNotificationCenter) async -> Permission {
-    await Permission(center.notificationSettings().authorizationStatus)
+  private func readSettings(using center: UNUserNotificationCenter) async {
+    settingsReadID += 1
+    let readID = settingsReadID
+    let settings = await center.notificationSettings()
+    guard readID > appliedSettingsReadID else { return }
+    appliedSettingsReadID = readID
+    let current = Permission(settings.authorizationStatus)
+    allowsVisualAlert = current == .authorized && settings.alertSetting == .enabled
+    permission = current
+  }
+
+  private func requestAuthorizationIfNeeded(using center: UNUserNotificationCenter) async throws {
+    await readSettings(using: center)
+    guard permission == .notDetermined else { return }
+    if let authorizationRequest {
+      try await authorizationRequest.value
+      return
+    }
+    let request = Task {
+      _ = try await center.requestAuthorization(options: [.alert, .sound])
+      await readSettings(using: center)
+    }
+    authorizationRequest = request
+    defer { authorizationRequest = nil }
+    try await request.value
   }
 
   private func deliver(title: String, body: String, using center: UNUserNotificationCenter) async throws {
