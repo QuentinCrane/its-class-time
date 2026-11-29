@@ -149,6 +149,7 @@ final class VisualAlertController {
     if reduceMotion {
       if !target.contains(NSEvent.mouseLocation) { scheduleClockEnd() }
     } else {
+      let entranceDuration: TimeInterval = 0.42
       host.wantsLayer = true
       var perspective = CATransform3DIdentity
       perspective.m34 = -1 / 450
@@ -156,21 +157,22 @@ final class VisualAlertController {
       let turn = CABasicAnimation(keyPath: "transform")
       turn.fromValue = NSValue(caTransform3D: CATransform3DScale(tilted, 0.82, 0.82, 1))
       turn.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-      turn.duration = 0.42
+      turn.duration = entranceDuration
       turn.timingFunction = CAMediaTimingFunction(name: .easeOut)
       host.layer?.add(turn, forKey: "clockEntrance")
-      NSAnimationContext.runAnimationGroup({ context in
-        context.duration = 0.42
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = entranceDuration
         context.timingFunction = CAMediaTimingFunction(name: .easeOut)
         panel.animator().setFrame(target, display: true)
         panel.animator().alphaValue = 1
-      }, completionHandler: { [weak self, weak panel] in
-        Task { @MainActor in
-          guard let self, let panel, self.clockPanel === panel, !panel.frame.contains(NSEvent.mouseLocation)
-          else { return }
-          self.scheduleClockEnd()
-        }
-      })
+      }
+      // Keep placement and hold timing deterministic when AppKit suppresses the animation.
+      DispatchQueue.main.asyncAfter(deadline: .now() + entranceDuration) { [weak self, weak panel] in
+        guard let self, let panel, self.clockPanel === panel else { return }
+        panel.setFrame(target, display: true)
+        panel.alphaValue = 1
+        if !panel.frame.contains(NSEvent.mouseLocation) { self.scheduleClockEnd() }
+      }
     }
   }
 
@@ -207,11 +209,13 @@ final class VisualAlertController {
     clockPanel = nil
     if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
       panel.ignoresMouseEvents = true
-      NSAnimationContext.runAnimationGroup({ context in
-        context.duration = 0.28
+      let exitDuration: TimeInterval = 0.28
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = exitDuration
         panel.animator().alphaValue = 0
         panel.animator().setFrame(panel.frame.offsetBy(dx: 0, dy: 32), display: true)
-      }, completionHandler: { panel.close() })
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + exitDuration) { panel.close() }
     } else {
       panel.close()
     }
