@@ -1782,11 +1782,7 @@ private struct DisplaySettingsPage: View {
 
   var body: some View {
     let saved = services.config.presentation
-    var preview = viewModel.effectivePreviewPresentation
-    if viewModel.previewExample {
-      preview.visible = true
-      preview.autoHideAtEdge = false
-    }
+    let preview = previewPresentation()
     let clearGlass = saved.glassStyle == .clear
     let now = viewModel.previewExample ? WidgetExample.now : viewModel.previewNow
     let segments = viewModel.previewExample ? WidgetExample.segments : services.plan(for: now).segments
@@ -1830,6 +1826,15 @@ private struct DisplaySettingsPage: View {
       .adaptiveScrollEdgeEffect(for: .top)
     }
     .onAppear { viewModel.refreshDisplays() }
+  }
+
+  private func previewPresentation() -> PresentationSettings {
+    var presentation = viewModel.effectivePreviewPresentation
+    if viewModel.previewExample {
+      presentation.visible = true
+      presentation.autoHideAtEdge = false
+    }
+    return presentation
   }
 
   private func presentationBinding<T>(_ key: WritableKeyPath<PresentationSettings, T>) -> Binding<T> {
