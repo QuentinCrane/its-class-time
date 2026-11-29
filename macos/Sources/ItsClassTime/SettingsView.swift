@@ -905,20 +905,17 @@ private struct AlignedToggleRow: View {
   let description: String
   let systemImage: String?
   @Binding var isOn: Bool
-  var disabled: Bool = false
 
   init(
     title: String,
     description: String = "",
     systemImage: String? = nil,
-    isOn: Binding<Bool>,
-    disabled: Bool = false
+    isOn: Binding<Bool>
   ) {
     self.title = title
     self.description = description
     self.systemImage = systemImage
     self._isOn = isOn
-    self.disabled = disabled
   }
 
   var body: some View {
@@ -934,7 +931,7 @@ private struct AlignedToggleRow: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(title)
           .font(.system(size: 13.5, weight: .semibold))
-          .foregroundStyle(disabled ? Color.secondary : Color.primary)
+          .foregroundStyle(.primary)
         if !description.isEmpty {
           Text(description)
             .font(.system(size: 12))
@@ -947,7 +944,6 @@ private struct AlignedToggleRow: View {
       Toggle("", isOn: $isOn)
         .toggleStyle(.switch)
         .labelsHidden()
-        .disabled(disabled)
         .accessibilityLabel(title)
         .accessibilityHint(description)
     }
@@ -1954,26 +1950,14 @@ private struct NotificationsSettingsPage: View {
             title: "启用作息提醒",
             description: "根据作息计划在关键时间点即时发送 macOS 系统通知（不预排未来队列）。",
             systemImage: "bell.fill",
-            isOn: Binding(
-              get: { notif.enabled },
-              set: { val in
-                var next = notif
-                next.enabled = val
-                services.updateNotifications(next)
-              }
-            )
+            isOn: notificationBinding(\.enabled)
           )
           Divider()
           AlignedToggleRow(
             title: "临时暂停提醒",
             description: "暂停期间不再发送通知，但作息进度会继续运行；恢复后不补发旧提醒。",
             systemImage: "bell.slash.fill",
-            isOn: Binding(
-              get: { notif.muted },
-              set: { val in
-                services.setMuted(val)
-              }
-            )
+            isOn: notificationBinding(\.muted)
           )
         }
       }
@@ -1987,43 +1971,19 @@ private struct NotificationsSettingsPage: View {
           AlignedToggleRow(
             title: "上课开始与结束",
             systemImage: "book.fill",
-            isOn: Binding(
-              get: { notif.focusBoundaries },
-              set: { val in
-                var next = notif
-                next.focusBoundaries = val
-                services.updateNotifications(next)
-              }
-            ),
-            disabled: !notif.enabled
+            isOn: notificationBinding(\.focusBoundaries)
           )
           Divider()
           AlignedToggleRow(
             title: "课间开始与结束",
             systemImage: "cup.and.saucer.fill",
-            isOn: Binding(
-              get: { notif.restBoundaries },
-              set: { val in
-                var next = notif
-                next.restBoundaries = val
-                services.updateNotifications(next)
-              }
-            ),
-            disabled: !notif.enabled
+            isOn: notificationBinding(\.restBoundaries)
           )
           Divider()
           AlignedToggleRow(
             title: "午休开始与结束",
             systemImage: "moon.zzz.fill",
-            isOn: Binding(
-              get: { notif.lunchBoundaries },
-              set: { val in
-                var next = notif
-                next.lunchBoundaries = val
-                services.updateNotifications(next)
-              }
-            ),
-            disabled: !notif.enabled
+            isOn: notificationBinding(\.lunchBoundaries)
           )
         }
       }
@@ -2068,6 +2028,13 @@ private struct NotificationsSettingsPage: View {
     .onAppear {
       notifications.refreshAuthorizationStatus()
     }
+  }
+
+  private func notificationBinding(_ field: WritableKeyPath<NotificationSettings, Bool>) -> Binding<Bool> {
+    Binding(
+      get: { services.config.notifications[keyPath: field] },
+      set: { value in services.updateNotifications { $0[keyPath: field] = value } }
+    )
   }
 
   private func effectiveNotificationState(_ notif: NotificationSettings) -> (text: String, color: Color) {

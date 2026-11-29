@@ -68,9 +68,7 @@ struct VisualAlertOptions: View {
   }
 
   private func update(_ change: (inout VisualAlertSettings) -> Void) {
-    var next = services.config.notifications
-    change(&next.visuals)
-    services.updateNotifications(next)
+    services.updateNotifications { change(&$0.visuals) }
   }
 
   private func binding<T>(_ field: WritableKeyPath<VisualAlertSettings, T>) -> Binding<T> {
