@@ -44,20 +44,24 @@ enum DisplayCatalog {
   }
 
   static func hasFullscreenWindow(on screen: NSScreen) -> Bool {
-    guard let top = primaryScreen?.frame.maxY,
+    guard NSApp?.isActive != true,
+          let top = primaryScreen?.frame.maxY,
           let windows = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
           ) as? [[String: Any]] else { return false }
     let frame = screen.frame
     let bounds = CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
     let target = bounds.insetBy(dx: 2, dy: 2)
+    let ownProcessID = ProcessInfo.processInfo.processIdentifier
+    let normalLayer = Int(CGWindowLevelForKey(.normalWindow))
+    // Quartz 已按从前到后的顺序返回可见窗口。
     for window in windows {
-      guard window[kCGWindowLayer as String] as? Int == 0,
+      guard window[kCGWindowLayer as String] as? Int == normalLayer,
+            window[kCGWindowOwnerPID as String] as? Int32 != ownProcessID,
             (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
             let raw = window[kCGWindowBounds as String] as? [String: Any],
-            let rect = CGRect(dictionaryRepresentation: raw as CFDictionary) else { continue }
-      let intersection = rect.intersection(bounds)
-      guard !intersection.isNull, intersection.width >= 100, intersection.height >= 80 else { continue }
+            let rect = CGRect(dictionaryRepresentation: raw as CFDictionary),
+            !rect.intersection(bounds).isEmpty else { continue }
       return rect.contains(target)
     }
     return false
