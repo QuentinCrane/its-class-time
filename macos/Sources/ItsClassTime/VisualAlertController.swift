@@ -34,6 +34,7 @@ final class VisualAlertController {
   private var clockEnd: DispatchWorkItem?
   private var clockDeadline: TimeInterval?
   private var clockRemaining: TimeInterval = 0
+  private var clockHasEntered = false
 
   func showBoundary(_ alert: BoundaryAlert) {
     let config = Services.shared.config
@@ -151,7 +152,8 @@ final class VisualAlertController {
     let initial = reduceMotion ? target : target.offsetBy(dx: 0, dy: min(64, size.height / 2))
     let panel = panel(frame: initial, title: "ClassTime Visual Clock", level: .floating,
                       hideInFullscreen: hideInFullscreen)
-    let root = VisualClockCard(alert: alert, settings: settings, stageColor: accent)
+    let faceStart = !reduceMotion && settings.style != .panel ? ProcessInfo.processInfo.systemUptime : nil
+    let root = VisualClockCard(alert: alert, settings: settings, stageColor: accent, faceStart: faceStart)
       .background {
         ActiveAlwaysHoverTracker { [weak self] inside, _ in self?.setClockHovered(inside) }
       }
@@ -165,10 +167,11 @@ final class VisualAlertController {
     panel.onMouseUpEvent = { [weak self] _ in self?.dismissClock(animated: true) }
     clockPanel = panel
     clockRemaining = TimeInterval(settings.holdSeconds)
+    clockHasEntered = false
     panel.alphaValue = reduceMotion ? 1 : 0
     panel.orderFrontRegardless()
     if reduceMotion {
-      if !target.contains(NSEvent.mouseLocation) { scheduleClockEnd() }
+      finishClockEntrance(for: panel)
     } else {
       let entranceDuration: TimeInterval = 0.42
       host.wantsLayer = true
@@ -187,14 +190,28 @@ final class VisualAlertController {
         panel.animator().setFrame(target, display: true)
         panel.animator().alphaValue = 1
       }
-      // Keep placement and hold timing deterministic when AppKit suppresses the animation.
+      // Finalize the frame even if AppKit suppresses the window animation.
       DispatchQueue.main.asyncAfter(deadline: .now() + entranceDuration) { [weak self, weak panel] in
         guard let self, let panel, self.clockPanel === panel else { return }
         panel.setFrame(target, display: true)
         panel.alphaValue = 1
-        if !panel.frame.contains(NSEvent.mouseLocation) { self.scheduleClockEnd() }
+        if faceStart == nil { self.finishClockEntrance(for: panel) }
+      }
+      if let faceStart {
+        let elapsed = ProcessInfo.processInfo.systemUptime - faceStart
+        let remaining = max(entranceDuration, ClockFaceMotion.duration - elapsed)
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self, weak panel] in
+          guard let panel else { return }
+          self?.finishClockEntrance(for: panel)
+        }
       }
     }
+  }
+
+  private func finishClockEntrance(for panel: NonActivatingPanel) {
+    guard clockPanel === panel else { return }
+    clockHasEntered = true
+    if !panel.frame.contains(NSEvent.mouseLocation) { scheduleClockEnd() }
   }
 
   private func setClockHovered(_ hovered: Bool) {
@@ -212,7 +229,7 @@ final class VisualAlertController {
   }
 
   private func scheduleClockEnd() {
-    guard clockEnd == nil, let panel = clockPanel else { return }
+    guard clockHasEntered, clockEnd == nil, let panel = clockPanel else { return }
     clockDeadline = ProcessInfo.processInfo.systemUptime + clockRemaining
     let end = DispatchWorkItem { [weak self, weak panel] in
       guard let self, let panel, self.clockPanel === panel else { return }
@@ -264,6 +281,7 @@ struct VisualClockCard: View {
   let alert: BoundaryAlert
   let settings: VisualAlertSettings
   let stageColor: Color
+  var faceStart: TimeInterval? = nil
   @Environment(\.colorSchemeContrast) private var contrast
 
   private static let inset: CGFloat = 8
@@ -293,7 +311,7 @@ struct VisualClockCard: View {
     GeometryReader { geometry in
       let scale = min(geometry.size.width / nominal.width, geometry.size.height / nominal.height)
       VStack(spacing: Self.inset) {
-        VisualClockFace(time: alert.clockTime, settings: settings, palette: palette)
+        clockFace(palette)
           .frame(width: faceWidth, height: faceHeight)
         VStack(spacing: 3) {
           Text(heading)
@@ -327,12 +345,74 @@ struct VisualClockCard: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("作息时钟 \(alert.clockTime.descriptionText)，\(heading)，\(alert.body) \(additionalRange)")
   }
+
+  @ViewBuilder
+  private func clockFace(_ palette: ClockPalette) -> some View {
+    if let faceStart {
+      AnimatedClockFace(time: alert.clockTime, settings: settings, palette: palette, startedAt: faceStart)
+    } else {
+      VisualClockFace(time: alert.clockTime, settings: settings, palette: palette, motion: .settled)
+    }
+  }
 }
 
-private struct VisualClockFace: View {
+private struct AnimatedClockFace: View {
   let time: TimeOfDay
   let settings: VisualAlertSettings
   let palette: ClockPalette
+  let startedAt: TimeInterval
+  // Select the SwiftUI property wrapper on Command Line Tools without the State macro plugin.
+  private typealias ViewState = State<TimeInterval?>
+  @ViewState private var elapsed: TimeInterval? = nil
+
+  var body: some View {
+    let currentElapsed = elapsed ?? (ProcessInfo.processInfo.systemUptime - startedAt)
+    VisualClockFace(time: time, settings: settings, palette: palette,
+                    motion: ClockFaceMotion(elapsed: currentElapsed))
+      .task(id: startedAt) {
+        // Drive only the brief entrance, even when the AppKit host is inactive.
+        while !Task.isCancelled {
+          let currentElapsed = ProcessInfo.processInfo.systemUptime - startedAt
+          elapsed = currentElapsed
+          let remaining = ClockFaceMotion.duration - currentElapsed
+          guard remaining > 0 else { return }
+          do {
+            try await Task.sleep(for: .seconds(min(1.0 / 60, remaining)))
+          } catch {
+            return
+          }
+        }
+      }
+  }
+}
+
+struct ClockFaceMotion {
+  static let duration: TimeInterval = 1.15
+  static let settled = Self(elapsed: duration)
+  private let entryProgress: Double
+
+  init(elapsed: TimeInterval) {
+    entryProgress = min(max(elapsed / Self.duration, 0), 1)
+  }
+
+  var flipProgress: Double {
+    min(max((entryProgress - 0.35) / 0.60, 0), 1)
+  }
+
+  var dialSweepDegrees: Double {
+    let progress = min(max((entryProgress - 0.25) / 0.75, 0), 1)
+    let remaining = progress - 1
+    let overshoot = 1.70158
+    let eased = 1 + (overshoot + 1) * remaining * remaining * remaining + overshoot * remaining * remaining
+    return -42 * (1 - eased)
+  }
+}
+
+struct VisualClockFace: View {
+  let time: TimeOfDay
+  let settings: VisualAlertSettings
+  let palette: ClockPalette
+  let motion: ClockFaceMotion
 
   var body: some View {
     GeometryReader { geometry in
@@ -346,7 +426,8 @@ private struct VisualClockFace: View {
           .shadow(color: .black.opacity(0.36), radius: 6, y: 4)
         shell.stroke(palette.accent.opacity(0.60), lineWidth: 1)
         if settings.style.isDial {
-          DialFace(time: time, roman: settings.style == .roman, palette: palette)
+          DialFace(time: time, roman: settings.style == .roman, palette: palette,
+                   sweepDegrees: motion.dialSweepDegrees)
             .padding(unit * 0.095)
         } else {
           digitalFace(palette, unit: unit)
@@ -372,37 +453,81 @@ private struct VisualClockFace: View {
           Capsule().fill(palette.accent).frame(height: 2).padding(.horizontal, 9).padding(.bottom, 6)
         }
     } else {
+      let minutesPerDay = 24 * 60
+      let previous = (time.totalMinutes + minutesPerDay - 1) % minutesPerDay
       HStack(spacing: 5) {
-        flipTile(time.hour, palette: palette, unit: unit)
-        flipTile(time.minute, palette: palette, unit: unit)
+        FlipTile(value: time.hour, previous: previous / 60, progress: motion.flipProgress,
+                 palette: palette, unit: unit)
+        FlipTile(value: time.minute, previous: previous % 60, progress: motion.flipProgress,
+                 palette: palette, unit: unit)
       }
     }
   }
-  private func flipTile(_ value: Int, palette: ClockPalette, unit: CGFloat) -> some View {
+}
+
+private struct FlipTile: View {
+  let value: Int
+  let previous: Int
+  let progress: Double
+  let palette: ClockPalette
+  let unit: CGFloat
+
+  var body: some View {
+    GeometryReader { geometry in
+      let halfHeight = geometry.size.height / 2
+      ZStack {
+        palette.face
+        if value == previous || progress >= 0.999 {
+          digits(value)
+        } else if progress < 0.5 {
+          let fold = cos(progress * .pi)
+          half(value, height: halfHeight, alignment: .top, brightness: 0.92)
+          half(previous, height: halfHeight, alignment: .bottom, brightness: 0.95)
+          half(previous, height: halfHeight, alignment: .top, brightness: 0.65 + 0.35 * fold)
+            .scaleEffect(x: 1, y: fold, anchor: .center)
+        } else {
+          let unfold = sin((progress - 0.5) * .pi)
+          half(value, height: halfHeight, alignment: .top, brightness: 0.98)
+          half(previous, height: halfHeight, alignment: .bottom, brightness: 0.65)
+          half(value, height: halfHeight, alignment: .bottom, brightness: 0.72 + 0.28 * unfold)
+            .scaleEffect(x: 1, y: unfold, anchor: .center)
+        }
+        Rectangle().fill(palette.body.opacity(0.6)).frame(height: 1)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: unit * 0.09))
+    }
+  }
+
+  private func digits(_ value: Int) -> some View {
     Text(String(format: "%02d", value))
       .font(.system(size: unit * 0.43, weight: .bold, design: .monospaced))
       .lineLimit(1)
       .minimumScaleFactor(0.55)
       .foregroundStyle(palette.ink)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(palette.face, in: RoundedRectangle(cornerRadius: unit * 0.09))
-      .overlay(alignment: .center) {
-        Rectangle().fill(palette.body.opacity(0.6)).frame(height: 1)
-      }
   }
 
+  private func half(_ value: Int, height: CGFloat, alignment: Alignment, brightness: Double) -> some View {
+    digits(value)
+      .opacity(brightness)
+      .background(palette.face)
+      .mask(alignment: alignment) { Rectangle().frame(height: height) }
+  }
 }
 
 private struct DialFace: View {
   let time: TimeOfDay
   let roman: Bool
   let palette: ClockPalette
+  let sweepDegrees: Double
 
   private let romanNumbers = ["XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"]
 
   var body: some View {
     GeometryReader { geometry in
       let radius = min(geometry.size.width, geometry.size.height) / 2
+      let minuteAngle = Double(time.minute) * 6 + sweepDegrees
+      let hourAngle = Double(time.hour % 12) * 30 + minuteAngle / 12
       ZStack {
         Circle().fill(palette.face)
         Circle().strokeBorder(palette.accent.opacity(0.65), lineWidth: 1)
@@ -419,10 +544,13 @@ private struct DialFace: View {
             .foregroundStyle(palette.ink)
             .offset(x: sin(angle) * radius * 0.68, y: -cos(angle) * radius * 0.68)
         }
-        hand(length: radius * 0.53, width: radius * 0.065,
-             angle: Double(time.hour % 12) * 30 + Double(time.minute) * 0.5, color: palette.ink)
-        hand(length: radius * 0.76, width: radius * 0.043,
-             angle: Double(time.minute) * 6, color: palette.accent)
+        Text(time.descriptionText)
+          .font(.system(size: radius * 0.14, weight: .medium, design: .monospaced))
+          .foregroundStyle(palette.ink)
+          .offset(y: radius * 0.32)
+        hand(length: radius * 0.53, width: radius * 0.065, angle: hourAngle, color: palette.ink)
+        hand(length: radius * 0.76, width: radius * 0.043, angle: minuteAngle, color: palette.ink)
+        hand(length: radius * 0.80, width: radius * 0.02, angle: sweepDegrees, color: palette.accent)
         Circle().fill(palette.accent).frame(width: radius * 0.10)
       }
     }
